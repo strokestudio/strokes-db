@@ -1,0 +1,846 @@
+<script>
+(() => {
+  'use strict';
+  const state = { students: new Map(), programmes: [], filtered: [], paymentClients: [], schedule: [], busy: 0, user: null };
+  const $ = (selector, root = document) => root.querySelector(selector);
+  const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+
+  let initialized = false;
+  function initializeApp() {
+    if (initialized) return;
+    initialized = true;
+    try {
+    $('[data-action="add"]').addEventListener('click', () => openClientForm());
+    $('#refreshButton').addEventListener('click', refreshAll);
+    $('#statusFilter').addEventListener('change', loadClients);
+    $('#sortSelect').addEventListener('change', loadClients);
+    $('#searchInput').addEventListener('input', loadClients);
+    $('#modalClose').addEventListener('click', closeModal);
+    $('#modalBackdrop').addEventListener('click', event => { if (event.target === $('#modalBackdrop')) closeModal(); });
+    document.addEventListener('keydown', event => { if (event.key === 'Escape') closeModal(); });
+    $('#studentsList').addEventListener('click', handleAction);
+    $('#moreStudents').onclick = () => { state.limit += 25; renderClients(); };
+    $('#programmesButton').onclick = openProgrammes;
+    $('#programmeFilter').onchange = loadClients;
+    $('#logoutButton').addEventListener('click', handleLogout);
+    $('#manageUsersButton').addEventListener('click', openUserManagement);
+    $('#financeButton').addEventListener('click', openFinancePage);
+    $('#backToDashboardButton').addEventListener('click', showDashboardPage);
+    $('#financeRangeForm').addEventListener('submit', event => { event.preventDefault(); loadFinanceReport(); });
+    $('#paymentForm').addEventListener('submit', savePayment);
+    $('#expenseForm').addEventListener('submit', saveExpense);
+    $('#scheduleStartDate').value = localToday();
+    $('#scheduleStartDate').addEventListener('change', loadSchedule);
+    const scheduleDays = $('#scheduleDays');
+    attachScheduleLongPress(scheduleDays);
+    scheduleDays.addEventListener('click', event => {
+      const childButton = event.target.closest('[data-schedule-client]');
+      if (childButton) {
+        if (childButton.dataset.longPressHandled === 'true') {
+          delete childButton.dataset.longPressHandled;
+          return;
+        }
+        openScheduledClient(childButton.dataset.scheduleClient);
+        return;
+      }
+      const button = event.target.closest('[data-day-attendance]');
+      if (!button || button.disabled) return;
+      const day = state.schedule.find(item => item.date === button.dataset.dayAttendance);
+      if (day) openDailyAttendance(day);
+    });
+    resumeSession();
+    } catch (error) {
+      const errorBox = $('#loginError');
+      if (errorBox) {
+        errorBox.textContent = 'The app could not start. Please refresh and try again.';
+        errorBox.classList.remove('hidden');
+      }
+      console.error('Application initialization failed', error);
+    }
+  }
+
+  initializeApp();
+
+  async function server(operation, ...args) {
+    setLoading(true);
+    try {
+      const response = await fetch('/api/studio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ operation, args }),
+        signal: AbortSignal.timeout(25000)
+      });
+      if (response.redirected || response.status === 401) {
+        return { success: false, message: 'Your session has expired. Sign in with ChatGPT.' };
+      }
+      return await response.json();
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function resumeSession() {
+    const start = $('#scheduleStartDate').value;
+    try {
+      const result = await server('getStudio', start);
+      if (!result.success) {
+        if (/session has expired/i.test(result.message)) return showLogin();
+        throw new Error(result.message);
+      }
+      enterApp(result.user);
+      renderDashboard(result, start);
+    } catch (error) {
+      showLogin();
+      const errorBox = $('#loginError');
+      errorBox.textContent = error.message || 'Unable to load the studio.';
+      errorBox.classList.remove('hidden');
+    }
+  }
+
+  function enterApp(user) {
+    state.user = user;
+    document.body.classList.remove('auth-locked');
+    $('#authScreen').classList.add('hidden');
+    $('#currentUserName').textContent = user.name;
+    $('#manageUsersButton').classList.toggle('hidden', user.role !== 'Admin');
+  }
+
+  function showLogin() {
+    document.body.classList.add('auth-locked');
+    $('#authScreen').classList.remove('hidden');
+  }
+
+  function handleLogout() {
+    forceSignOut(false);
+    const link = document.createElement('a');
+    link.href = '/signout-with-chatgpt?return_to=/';
+    link.target = '_top';
+    link.click();
+  }
+
+  function forceSignOut(notify = true) {
+    state.user = null;
+    state.students.clear();
+    state.programmes = [];
+    state.filtered = [];
+    $('#studentsList').replaceChildren();
+    state.paymentClients = [];
+    state.schedule = [];
+    closeModal();
+    showLogin();
+    if (notify) toast('Your session has expired. Please sign in again.', 'error');
+  }
+
+  async function openUserManagement() {
+    try {
+      const result = await server('getAllowedUsers');
+      accept(result);
+      renderUserManagement(result.users || []);
+    } catch (error) { showError(error, 'Unable to load users.'); }
+  }
+
+  function renderUserManagement(users) {
+    const content = document.createElement('div');
+    content.innerHTML = `<div class="modal-header"><p class="eyebrow">Administrator</p><h2 id="modalTitle">Studio Access</h2></div>
+      <p>Staff sign in with their ChatGPT account and also need access to this Site.</p>
+      <div class="user-list">${users.map(user => `<div class="user-row"><p><strong>${escapeHtml(user.name)}</strong><br><small>${escapeHtml(user.email)} · ${escapeHtml(user.role)}</small></p>${statusBadge(user.active ? 'Active' : 'Inactive')}${user.owner ? '<span>Site owner</span>' : `<button class="action-btn" type="button" data-edit-user="${escapeAttr(user.email)}">Edit</button>`}</div>`).join('')}</div>
+      <form class="mini-form access-form" id="accessForm"><h3 data-form-title>Add Teacher</h3><div class="access-form-grid"><label>Name<input name="name" required maxlength="150"></label><label>Email<input name="email" type="email" required maxlength="254"></label><label>Role<select name="role"><option>Teacher</option><option>Admin</option></select></label><label class="checkbox-label"><input name="active" type="checkbox" checked> Access active</label></div><div class="modal-actions"><button type="button" class="button ghost" data-clear-user>Clear</button><button class="button primary" type="submit">Save Access</button></div></form>
+      <form class="mini-form access-form" id="importForm"><h3>Import Google Sheets data</h3><label>Studio export<input name="export" type="file" accept=".json,application/json" required></label><div class="modal-actions"><button class="button ghost" type="submit">Import Records</button></div></form>`;
+    openModal(content);
+    const form = $('#accessForm', content);
+    $('[data-clear-user]', content).addEventListener('click', () => resetUserForm(form));
+    $('.user-list', content).addEventListener('click', event => {
+      const button = event.target.closest('[data-edit-user]');
+      if (!button) return;
+      const user = users.find(item => item.email === button.dataset.editUser);
+      if (!user) return;
+      $('[data-form-title]', form).textContent = 'Edit Teacher';
+      form.elements.name.value = user.name;
+      form.elements.email.value = user.email;
+      form.elements.email.readOnly = true;
+      form.elements.role.value = user.role;
+      form.elements.active.checked = user.active;
+      form.scrollIntoView({ behavior: 'smooth' });
+    });
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (!form.reportValidity()) return;
+      const payload = Object.fromEntries(new FormData(form).entries());
+      payload.active = form.elements.active.checked;
+      try {
+        const result = await server('saveAllowedUser', payload);
+        accept(result); toast(result.message, 'success'); closeModal(); await openUserManagement();
+      } catch (error) { showError(error, 'Unable to save user access.'); }
+    });
+    $('#importForm', content).addEventListener('submit', async event => {
+      event.preventDefault();
+      const file = event.currentTarget.elements.export.files[0];
+      if (!file || file.size > 2_000_000) return toast('Choose a studio JSON export under 2 MB.', 'error');
+      try {
+        const result = accept(await server('importSheet', JSON.parse(await file.text())));
+        toast(result.message, 'success');
+        closeModal();
+        await refreshAll();
+      } catch (error) { showError(error, 'Unable to import the studio export.'); }
+    });
+  }
+
+  function resetUserForm(form) {
+    form.reset();
+    form.elements.email.readOnly = false;
+    form.elements.active.checked = true;
+    $('[data-form-title]', form).textContent = 'Add Teacher';
+  }
+
+  async function refreshAll() {
+    const start = $('#scheduleStartDate').value || localToday();
+    try {
+      const result = accept(await server('getDashboard', start));
+      renderDashboard(result, start);
+    } catch (error) { showError(error, 'Unable to load the dashboard.'); }
+  }
+
+  function renderDashboard(result, start) {
+    state.students = new Map(result.students.map(s=>[s.studentId,{...s,plans:[]}]));
+    state.programmes = result.programmes.map(p=>({...p,count:0}));
+    const byId = new Map(state.programmes.map(p=>[p.programmeId,p]));
+    for (const c of result.clients) {
+      const student = state.students.get(c.studentId);
+      const programme = byId.get(c.programmeId);
+      if (programme && c.status==='Active') programme.count++;
+      student.plans.push({...c,childName:student.childName,programmeName:programme?.name || 'Unassigned'});
+    }
+    const filter = $('#programmeFilter');
+    const previous = filter.value;
+    filter.replaceChildren(new Option('All programmes',''),new Option('Unassigned','none'));
+    state.programmes.forEach(p=>filter.add(new Option(p.name,p.programmeId)));
+    filter.value = previous || '';
+    loadClients();
+    renderSummary(result.summary);
+    if (start === ($('#scheduleStartDate').value || localToday())) {
+      state.schedule = result.schedule;
+      renderSchedule();
+    }
+  }
+
+  async function openFinancePage() {
+    $('#dashboardPage').classList.add('hidden');
+    $('#financePage').classList.remove('hidden');
+    const today = localToday();
+    if (!$('#financeEndDate').value) $('#financeEndDate').value = today;
+    if (!$('#financeStartDate').value) $('#financeStartDate').value = today.slice(0, 8) + '01';
+    $('#paymentForm').elements.paymentDate.value = today;
+    $('#expenseForm').elements.expenseDate.value = today;
+    try {
+      const result = await server('getFinancePage', $('#financeStartDate').value, $('#financeEndDate').value);
+      accept(result); state.paymentClients = result.clients || [];
+      renderPaymentClients();
+      renderFinanceReport(result);
+    } catch (error) { showError(error, 'Unable to open finances.'); }
+  }
+
+  function showDashboardPage() {
+    $('#financePage').classList.add('hidden');
+    $('#dashboardPage').classList.remove('hidden');
+  }
+
+  function renderPaymentClients() {
+    const select = $('#paymentClientId');
+    const current = select.value;
+    select.innerHTML = '<option value="">Select an enrolment</option>' + state.paymentClients.map(client =>
+      `<option value="${escapeAttr(client.clientId)}">${escapeHtml(client.childName)} · ${escapeHtml(client.programmeName || "Unassigned")} · ${escapeHtml(client.clientId)} · ${escapeHtml(client.parentName)}</option>`
+    ).join('');
+    select.value = current;
+  }
+
+  async function loadFinanceReport() {
+    const form = $('#financeRangeForm');
+    if (!form.reportValidity()) return;
+    try {
+      const result = await server('getFinanceReport', $('#financeStartDate').value, $('#financeEndDate').value);
+      accept(result); renderFinanceReport(result);
+    } catch (error) { showError(error, 'Unable to load finance report.'); }
+  }
+
+  function renderFinanceReport(report) {
+    const summary = report.summary || {};
+    $('#financeIncome').textContent = formatMoney(summary.income);
+    $('#financeOutgoing').textContent = formatMoney(summary.outgoing);
+    $('#financeProfit').textContent = formatMoney(summary.profit);
+    const payments = report.payments || [];
+    const expenses = report.expenses || [];
+    $('#paymentsTableBody').innerHTML = payments.length ? payments.map(item => `<tr><td>${prettyDate(item.paymentDate)}</td><td>${escapeHtml(item.parentName)}<br><small>${escapeHtml(item.childName)} · ${escapeHtml(item.programmeName || "Unassigned")} · ${escapeHtml(item.clientId)}</small></td><td>${formatMoney(item.amount)}</td><td>${escapeHtml(item.notes || '—')}</td></tr>`).join('') : '<tr><td colspan="4" class="meta">No payments in this date range.</td></tr>';
+    $('#expensesTableBody').innerHTML = expenses.length ? expenses.map(item => `<tr><td>${prettyDate(item.expenseDate)}</td><td>${escapeHtml(item.description)}</td><td>${formatMoney(item.amount)}</td><td>${escapeHtml(item.notes || '—')}</td></tr>`).join('') : '<tr><td colspan="4" class="meta">No expenses in this date range.</td></tr>';
+  }
+
+  async function savePayment(event) {
+    event.preventDefault(); const form = event.currentTarget;
+    if (!form.reportValidity()) return;
+    try {
+      const result = await server('addPayment', Object.fromEntries(new FormData(form).entries()));
+      accept(result); toast(result.message, 'success'); form.reset(); form.elements.paymentDate.value = localToday(); await Promise.all([loadFinanceReport(), refreshAll()]);
+    } catch (error) { showError(error, 'Unable to save payment.'); }
+  }
+
+  async function saveExpense(event) {
+    event.preventDefault(); const form = event.currentTarget;
+    if (!form.reportValidity()) return;
+    try {
+      const result = await server('addExpense', Object.fromEntries(new FormData(form).entries()));
+      accept(result); toast(result.message, 'success'); form.reset(); form.elements.expenseDate.value = localToday(); await loadFinanceReport();
+    } catch (error) { showError(error, 'Unable to save expense.'); }
+  }
+
+  function loadClients() {
+    const query = $('#searchInput').value.trim().toLowerCase();
+    const status = $('#statusFilter').value;
+    const programme = $('#programmeFilter').value;
+    const sort = $('#sortSelect').value;
+    const digits = query.replace(/\D/g,'').replace(/^0/,'92');
+    state.filtered = [];
+    for (const student of state.students.values()) {
+      const matches = [student.childName,student.parentName,student.contactNumber,student.parentInstagramId]
+        .some(v => v.toLowerCase().includes(query)) || (digits && /^[+()\s\d-]+$/.test(query) && student.contactNumber.includes(digits));
+      const plans = student.plans.filter(p =>
+        (!programme || (p.programmeId || 'none') === programme) &&
+        (status === 'All' || status === p.status) &&
+        (matches || (p.clientId+' '+p.programmeName).toLowerCase().includes(query)));
+      if (plans.length || (!student.plans.length && matches && !programme && ['All','Not enrolled'].includes(status))) {
+        state.filtered.push({...student, plans, remaining: Math.min(...plans.map(p=>p.sessionsRemaining))});
+      }
+    }
+    const byName = (a,b) => a.childName.localeCompare(b.childName);
+    if (sort === 'childName') state.filtered.sort(byName);
+    if (sort === 'remaining') state.filtered.sort((a,b)=>a.remaining-b.remaining || byName(a,b));
+    state.limit = 25;
+    renderClients();
+  }
+
+  function renderClients() {
+    const visible = state.filtered.slice(0,state.limit);
+    $('#studentsList').innerHTML = visible.map(s=>`<article class="student-row" data-student="${escapeAttr(s.studentId)}">
+      <div class="student-info"><div><h3>${escapeHtml(s.childName)} <small>Age ${escapeHtml(s.childAge)}</small></h3>
+      <span>${escapeHtml(s.parentName)} · ${escapeHtml(s.contactNumber)}</span></div>
+      <div class="actions"><button class="action-btn" data-action="profile">Edit profile</button>
+      <button class="action-btn whatsapp" data-action="whatsapp" data-phone="${escapeAttr(s.contactNumber)}">WhatsApp</button>
+      <button class="action-btn enrol" data-action="enrol">+ Enrol</button></div></div>
+      ${s.plans.map(p=>`<div class="plan">
+        <div><strong>${escapeHtml(p.programmeName)}</strong> ${statusBadge(p.status)}
+          <small>${escapeHtml(p.clientId)} · Started ${prettyDate(p.startDate)}</small></div>
+        <div><strong>${p.sessionsAttended} / ${p.planDays} attended</strong><small>${p.sessionsRemaining} left · Next ${p.status==='Active'?prettyDate(p.nextDate):'—'}</small></div>
+        <div><small>Paid (PKR)</small><strong>${p.totalPaid===null?'—':formatMoney(p.totalPaid)}</strong></div>
+        <div class="actions">${actionButtons(p)}</div></div>`).join('') || '<p class="no-plan">Not enrolled yet</p>'}
+      </article>`).join('');
+    $('#emptyState').classList.toggle('hidden', visible.length>0);
+    $('#directoryCount').textContent = `Showing ${visible.length} of ${state.filtered.length} students`;
+    $('#moreStudents').classList.toggle('hidden',visible.length>=state.filtered.length);
+  }
+
+  function actionButtons(p) {
+    const button = (action,label,style='') => `<button class="action-btn ${style}" data-action="${action}" data-id="${escapeAttr(p.clientId)}">${label}</button>`;
+    return [
+      !p.programmeId ? button('assign','Assign programme','enrol') : '',
+      button('view','View'), button('edit','Edit plan'),
+      p.status==='Active' && p.sessionsRemaining ? button('attendance','Attendance','attend') : '',
+      button('extend','Extend'),button('status',p.status==='Inactive'?'Activate':'Deactivate')
+    ].join('');
+  }
+
+  function handleAction(event) {
+    const button = event.target.closest('[data-action]');
+    if (!button) return;
+    const student = state.students.get(button.closest('[data-student]').dataset.student);
+    const client = student.plans.find(item=>item.clientId===button.dataset.id);
+    switch (button.dataset.action) {
+      case 'profile': return openClientForm(student);
+      case 'enrol': return planForm(student);
+      case 'assign': return planForm(student,client,true);
+      case 'view': return openDetails(client.clientId);
+      case 'edit': return openScheduledClient(client.clientId);
+      case 'attendance': return openAttendance(client);
+      case 'extend': return openExtension(client);
+      case 'status': return changeStatus(client);
+      case 'whatsapp': return openWhatsApp(button.dataset.phone);
+    }
+  }
+
+
+  function renderSummary(summary) {
+    ['totalClients','activeClients','sessionsToday','lowSessions'].forEach(key => $('#' + key).textContent = Number(summary[key]) || 0);
+  }
+
+  async function loadSchedule() {
+    const start = $('#scheduleStartDate').value || localToday();
+    try {
+      const result = accept(await server('getSessionSchedule', start, 7));
+      if (start !== ($('#scheduleStartDate').value || localToday())) return;
+      state.schedule = result.schedule;
+      renderSchedule();
+    } catch (error) { showError(error, 'Unable to load the session schedule.'); }
+  }
+
+  function renderSchedule() {
+    const root = $('#scheduleDays');
+    root.replaceChildren();
+    state.schedule.forEach(day => {
+      const card = document.createElement('article');
+      card.className = 'schedule-day' + (day.date === localToday() ? ' today' : '');
+      const participants = day.clients || [];
+      card.innerHTML = `<header><h3>${escapeHtml(prettyScheduleDate(day.date))}</h3><div class="schedule-day-actions"><button class="day-attendance-button" type="button" data-day-attendance="${escapeAttr(day.date)}" title="Mark attendance for ${escapeAttr(prettyScheduleDate(day.date))}" ${day.count ? '' : 'disabled'}>✓</button><span class="schedule-count">${day.count}</span></div></header>${participants.length ? `<div class="schedule-client-list">${participants.map(client => `<div class="schedule-client ${genderClass(client.gender)}"><button type="button" data-schedule-client="${escapeAttr(client.clientId)}" data-phone="${escapeAttr(client.contactNumber)}" title="Tap to edit ${escapeAttr(client.childName)}. Hold for WhatsApp."><span class="gender-icon" title="${escapeAttr(client.gender || 'Gender not specified')}" aria-label="${escapeAttr(client.gender || 'Gender not specified')}">${genderIcon(client.gender)}</span><span><strong>${escapeHtml(client.childName)}</strong><small>${escapeHtml(client.programmeName || "Unassigned")} · ${escapeHtml(client.parentName)}</small></span></button></div>`).join('')}</div>` : '<p class="schedule-empty">No enrollment</p>'}`;
+      root.appendChild(card);
+    });
+  }
+
+  async function openScheduledClient(clientId) {
+
+    try {
+      const result = await server('getClientDetails', clientId);
+      accept(result);
+      planForm(state.students.get(result.client.studentId) || result.client, result.client);
+    } catch (error) { showError(error, 'Unable to load the child details.'); }
+  }
+
+  function attachScheduleLongPress(root) {
+    let press = null;
+    const cancel = () => {
+      if (!press) return;
+      clearTimeout(press.timer);
+      press = null;
+    };
+    const finish = () => {
+      if (!press) return;
+      const completedPress = press;
+      clearTimeout(completedPress.timer);
+      press = null;
+      if (!completedPress.ready) return;
+      completedPress.button.dataset.longPressHandled = 'true';
+      openWhatsApp(completedPress.button.dataset.phone);
+    };
+    root.addEventListener('pointerdown', event => {
+      const button = event.target.closest('[data-schedule-client]');
+      if (!button || !button.dataset.phone) return;
+      const startX = event.clientX;
+      const startY = event.clientY;
+      press = {
+        button: button,
+        startX: startX,
+        startY: startY,
+        ready: false,
+        timer: setTimeout(() => {
+          if (!press || press.button !== button) return;
+          press.ready = true;
+          if (navigator.vibrate) navigator.vibrate(35);
+        }, 650)
+      };
+    });
+    root.addEventListener('pointermove', event => {
+      if (!press) return;
+      if (Math.abs(event.clientX - press.startX) > 10 || Math.abs(event.clientY - press.startY) > 10) cancel();
+    });
+    root.addEventListener('pointerup', finish);
+    ['pointercancel', 'pointerleave'].forEach(type => root.addEventListener(type, cancel));
+    root.addEventListener('contextmenu', event => {
+      if (event.target.closest('[data-schedule-client]')) event.preventDefault();
+    });
+  }
+
+  function openDailyAttendance(day) {
+    const content = document.createElement('div');
+    const clients = day.clients || [];
+    const groups = new Map();
+    for (const client of clients) {
+      if (!groups.has(client.programmeId)) groups.set(client.programmeId,[]);
+      groups.get(client.programmeId).push(client);
+    }
+    if (groups.size>1) {
+      content.innerHTML = `<div class="modal-header"><p class="eyebrow">${prettyScheduleDate(day.date)}</p>
+        <h2 id="modalTitle">Choose a programme</h2></div><div class="mini-form"></div>`;
+      for (const group of groups.values()) {
+        const button=document.createElement('button');
+        button.className='button ghost';
+        button.textContent=(group[0].programmeName || 'Unassigned')+' · '+group.length;
+        button.onclick=()=>openDailyAttendance({...day,clients:group});
+        $('.mini-form',content).append(button);
+      }
+      return openModal(content);
+    }
+    content.innerHTML = `<div class="modal-header"><p class="eyebrow">${escapeHtml(clients[0].programmeName || 'Unassigned')}</p><h2 id="modalTitle">${escapeHtml(prettyScheduleDate(day.date))}</h2></div><p>Checked children will be marked <strong>Present</strong>. Unchecked children will be marked <strong>Absent</strong>.</p><form class="daily-attendance-form"><div class="roster-tools"><button type="button" class="button ghost" data-select-all>Select All</button><button type="button" class="button ghost" data-deselect-all>Deselect All</button><strong data-roster-count></strong></div><div class="attendance-roster">${clients.map(client => `<label class="attendance-person"><input type="checkbox" name="presentClientIds" value="${escapeAttr(client.clientId)}" ${client.attendanceStatus === 'Present' ? 'checked' : ''}><span><strong>${escapeHtml(client.childName)}</strong><small>${escapeHtml(client.programmeName || "Unassigned")} · ${escapeHtml(client.parentName)}</small></span><em data-attendance-state>${client.attendanceStatus === 'Present' ? 'Present' : client.attendanceStatus === 'Absent' ? 'Absent' : 'Not marked'}</em></label>`).join('')}</div><div class="modal-actions"><button type="button" class="button ghost" data-close>Cancel</button><button type="submit" class="button primary">Save Attendance</button></div></form>`;
+    openModal(content);
+    const form = $('form', content);
+    const boxes = () => $$('input[name="presentClientIds"]', form);
+    const updateRoster = () => {
+      const checked = boxes().filter(box => box.checked).length;
+      $('[data-roster-count]', form).textContent = `${checked} present · ${boxes().length - checked} absent`;
+      boxes().forEach(box => {
+        const stateLabel = $('[data-attendance-state]', box.closest('.attendance-person'));
+        stateLabel.textContent = box.checked ? 'Present' : 'Absent';
+        box.closest('.attendance-person').classList.toggle('is-present', box.checked);
+      });
+    };
+    $('[data-select-all]', form).addEventListener('click', () => { boxes().forEach(box => box.checked = true); updateRoster(); });
+    $('[data-deselect-all]', form).addEventListener('click', () => { boxes().forEach(box => box.checked = false); updateRoster(); });
+    form.addEventListener('change', updateRoster);
+    $('[data-close]', form).addEventListener('click', closeModal);
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const presentClientIds = boxes().filter(box => box.checked).map(box => box.value);
+      try {
+        const result = await server('saveDailyAttendance', { attendanceDate: day.date, presentClientIds, programmeId:clients[0].programmeId, rosterIds:clients.map(c=>c.clientId) });
+        accept(result);
+        toast(`${result.presentCount} present · ${result.absentCount} absent`, 'success');
+        closeModal();
+        await refreshAll();
+      } catch (error) { showError(error, 'Unable to save daily attendance.'); }
+    });
+    updateRoster();
+  }
+
+
+  function openWhatsApp(phone) {
+    const link = document.createElement('a');
+    link.href = 'https:' + String.fromCharCode(47, 47) + 'wa.me/' + whatsappPhone(phone);
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
+
+  function openClientForm(student) {
+    openModal($('#clientFormTemplate').content.cloneNode(true));
+    const form = $('#clientForm');
+    if (student) {
+      $('#modalTitle').textContent = 'Edit student';
+      for (const input of form.elements) if (input.name) input.value = student[input.name] ?? '';
+      $('[data-profile]',form).textContent = 'Save changes';
+      $('[data-enrol]',form).remove();
+    }
+    $('[data-close]',form).onclick = closeModal;
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (!form.reportValidity() || state.busy) return;
+      const enrol = event.submitter?.hasAttribute('data-enrol');
+      try {
+        const saved = accept(await server('saveStudent',Object.fromEntries(new FormData(form))));
+        closeModal();
+        toast(saved.message,'success');
+        if (!student) { resetFilters(); showDashboardPage(); }
+        await refreshAll();
+        const profile = state.students.get(saved.studentId);
+        if (enrol && profile) planForm(profile);
+      } catch (error) { showError(error,'Unable to save student.'); }
+    };
+    form.elements.childName.focus();
+  }
+
+  function resetFilters() {
+    $('#searchInput').value = '';
+    $('#statusFilter').value = 'All';
+    $('#programmeFilter').value = '';
+    $('#sortSelect').value = 'newest';
+  }
+
+  function ageGuide(p) {
+    if (p.minAge == null && p.maxAge == null) return 'All ages';
+    if (p.minAge == null) return `Up to ${p.maxAge} years`;
+    if (p.maxAge == null) return `Ages ${p.minAge}+`;
+    return `Ages ${p.minAge}–${p.maxAge}`;
+  }
+
+  function planForm(student, plan, assign = false) {
+    openModal($('#planTemplate').content.cloneNode(true));
+    const form = $('#planForm');
+    const editing = plan && !assign;
+    const title = assign ? 'Assign programme' : editing ? 'Edit plan' : 'Enrol student';
+    $('#modalTitle').textContent = $('[data-submit]',form).textContent = title;
+    $('[data-context]').textContent = student.childName+' · Age '+student.childAge+(plan?' · '+plan.clientId:'');
+    const select = form.elements.programmeId;
+    if (editing) {
+      select.add(new Option(plan.programmeName || 'Unassigned', plan.programmeId || ''));
+      select.disabled=true;
+      $('[data-submit]',form).textContent='Save plan';
+    } else {
+      select.add(new Option('Choose a programme',''));
+      for (const p of state.programmes.filter(p=>p.active)) {
+        const duplicate = (!plan || plan.status==='Active') && student.plans.some(c=>c.programmeId===p.programmeId && c.status==='Active');
+        const option = new Option(p.name+(duplicate?' (already active)':''),p.programmeId);
+        option.disabled=duplicate;
+        select.add(option);
+      }
+      const hint = $('[data-age]',form);
+      hint.textContent = select.length===1 ? 'Ask an administrator to open a programme.' : '';
+      select.onchange = () => {
+        const p = state.programmes.find(p=>p.programmeId===select.value);
+        const outside = p && ((p.minAge!=null && student.childAge<p.minAge) || (p.maxAge!=null && student.childAge>p.maxAge));
+        hint.textContent = p ? ageGuide(p)+(outside?' · Check age suitability before enrolling.':'') : '';
+        hint.classList.toggle('caution',!!outside);
+      };
+    }
+    if (plan) $('[data-paid-amount-field]',form).remove();
+    if (assign) {
+      $('.session-date-field',form).remove();
+      form.elements.notes.closest('label').remove();
+      select.closest('label').classList.add('full');
+      const info = document.createElement('p');
+      info.textContent='This keeps the existing dates, attendance and payments. Check the programme before saving.';
+      form.prepend(info);
+    } else {
+      attachSessionDateEditor(form,plan?.sessionDates || []);
+      form.elements.scheduleStartDate.value=plan?.startDate || localToday();
+      form.elements.sessionDatePicker.value=localToday();
+      form.elements.notes.value=plan?.notes || '';
+    }
+    $('[data-close]',form).onclick=closeModal;
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      if (state.busy) return;
+      if (!assign && !form._sessionDates.length) {
+        $('[data-date-error]',form).classList.remove('hidden');
+        form.elements.sessionDatePicker.focus();
+        return;
+      }
+      const payload={...Object.fromEntries(new FormData(form)),studentId:student.studentId,clientId:plan?.clientId,
+        updatedAt:plan?.updatedAt,sessionDates:form._sessionDates};
+      try {
+        const result=accept(await server(assign?'assignProgramme':editing?'updateClient':'enrolStudent',payload));
+        toast(result.message,'success');
+        closeModal();
+        if (!editing) {
+          $('#programmeFilter').value='';
+          $('#statusFilter').value='All';
+        }
+        await refreshAll();
+        if (!editing) showDashboardPage();
+      } catch(error) { showError(error,'Unable to save plan.'); }
+    };
+  }
+
+  function openProgrammes() {
+    const el=document.createElement('div');
+    el.innerHTML=`<div class="modal-header"><p class="eyebrow">Studio catalogue</p><h2 id="modalTitle">Programmes</h2></div>
+      <div class="catalogue">${state.programmes.map(p=>`<div>
+      <span><strong>${escapeHtml(p.name)}</strong><small>${ageGuide(p)} · ${p.active?'Open':'Closed'} · ${p.count} active</small></span>
+      <button class="action-btn" data-list="${escapeAttr(p.programmeId)}">Roster</button>
+      ${state.user.role==='Admin'?`<button class="action-btn" data-edit="${escapeAttr(p.programmeId)}">Edit</button>`:''}</div>`).join('')}</div>`;
+    openModal(el);
+    el.onclick=e=>{
+      const id=e.target.dataset.list;
+      if (!id) return;
+      resetFilters();
+      $('#programmeFilter').value=id;
+      $('#statusFilter').value='Active';
+      loadClients();
+      closeModal();
+      showDashboardPage();
+      $('#studentsList').closest('section').scrollIntoView();
+    };
+    if (state.user.role!=='Admin') return;
+    const form=document.createElement('form');
+    form.className='mini-form access-form';
+    form.innerHTML=`<h3>Add programme</h3><input type="hidden" name="programmeId">
+      <label>Programme name<input name="name" required maxlength="80"></label>
+      <div class="access-form-grid"><label>Minimum age in years<input name="minAge" type="number" min="0" max="25" step="0.01" placeholder="Optional"></label>
+      <label>Maximum age in years<input name="maxAge" type="number" min="0" max="25" step="0.01" placeholder="Optional"></label></div>
+      <label class="checkbox-label"><input name="active" type="checkbox" checked>Open for new enrolments</label>
+      <div class="actions"><button class="button ghost" type="reset">Clear</button><button class="button primary">Save programme</button></div>`;
+    el.append(form);
+    form.onreset=()=>{ $('h3',form).textContent='Add programme'; form.elements.programmeId.value=''; };
+    $$('[data-edit]',el).forEach(b=>b.onclick=()=>{
+      const p=state.programmes.find(p=>p.programmeId===b.dataset.edit);
+      $('h3',form).textContent='Edit programme';
+      for (const key of ['programmeId','name','minAge','maxAge']) form.elements[key].value=p[key]??'';
+      form.elements.active.checked=!!p.active;
+      form.elements.name.focus();
+    });
+    form.onsubmit=async e=>{
+      e.preventDefault();
+      if (state.busy) return;
+      try {
+        const result=accept(await server('saveProgramme',{...Object.fromEntries(new FormData(form)),active:form.elements.active.checked}));
+        toast(result.message,'success');
+        closeModal();
+        await refreshAll();
+        openProgrammes();
+      } catch(error) { showError(error,'Unable to save programme.'); }
+    };
+  }
+
+
+  function attachSessionDateEditor(form, initialDates) {
+    form._sessionDates = Array.from(new Set(initialDates || [])).sort();
+    const picker = form.elements.sessionDatePicker;
+    const list = $('[data-selected-dates]', form);
+    const error = $('[data-date-error]', form);
+    const generator = $('[data-generate-session-dates]', form);
+    const render = () => {
+      list.innerHTML = form._sessionDates.length
+        ? form._sessionDates.map(date => `<button type="button" class="date-chip" data-remove-date="${escapeAttr(date)}" title="Remove ${escapeAttr(prettyDate(date))}">${prettyDate(date)}</button>`).join('')
+        : '<span class="meta">No dates selected yet.</span>';
+    };
+    $('[data-add-session-date]', form).addEventListener('click', () => {
+      if (!picker.value) { picker.focus(); return; }
+      if (!form._sessionDates.includes(picker.value)) form._sessionDates.push(picker.value);
+      form._sessionDates.sort();
+      error.classList.add('hidden');
+      render();
+      picker.focus();
+    });
+    picker.addEventListener('change', () => {
+      if (picker.value && !form._sessionDates.includes(picker.value)) {
+        form._sessionDates.push(picker.value);
+        form._sessionDates.sort();
+        error.classList.add('hidden');
+        render();
+      }
+    });
+    list.addEventListener('click', event => {
+      const button = event.target.closest('[data-remove-date]');
+      if (!button) return;
+      form._sessionDates = form._sessionDates.filter(date => date !== button.dataset.removeDate);
+      render();
+    });
+    if (generator) {
+      generator.addEventListener('click', () => {
+        const startDate = form.elements.scheduleStartDate.value;
+        const dayCount = Number(form.elements.scheduleDayCount.value);
+        const planType = form.elements.schedulePlanType.value;
+        const message = $('[data-builder-message]', form);
+        if (!startDate || !Number.isInteger(dayCount) || dayCount < 1 || dayCount > 365 || !planType) {
+          message.textContent = 'Enter a start date, 1–365 days, and a plan type.';
+          message.classList.remove('hidden');
+          return;
+        }
+        form._sessionDates = generateScheduleDates(startDate, dayCount, planType);
+        message.textContent = `${form._sessionDates.length} session dates generated.`;
+        message.classList.remove('hidden');
+        error.classList.add('hidden');
+        render();
+      });
+    }
+    render();
+  }
+
+  function generateScheduleDates(startDate, dayCount, planType) {
+    const planWeekdays = {
+      'weekdays':[1,2,3,4,5], 'saturday':[6], 'sunday':[0],
+      'first-third-sat':[6], 'first-third-sun':[0],
+      'mon-tue-wed-evening': [1, 2, 3],
+      'fri-sat-sun-afternoon': [5, 6, 0],
+      'mon-tue-wed-morning': [1, 2, 3]
+    };
+    const weekdays = planWeekdays[planType];
+    if (!weekdays) return [];
+    const [year, month, day] = startDate.split('-').map(Number);
+    const cursor = new Date(year, month - 1, day);
+    const dates = [];
+    while (dates.length < dayCount) {
+      const week = Math.ceil(cursor.getDate()/7);
+      if (weekdays.includes(cursor.getDay()) && (!planType.startsWith('first-third') || week===1 || week===3)) dates.push(formatLocalDate(cursor));
+      cursor.setDate(cursor.getDate() + 1);
+    }
+    return dates;
+  }
+
+  function formatLocalDate(date) {
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  }
+
+  function openAttendance(client) {
+    const content = document.createElement('div');
+    const suggestedDate = localToday();
+    content.innerHTML = `<div class="modal-header"><p class="eyebrow">Record a visit</p><h2 id="modalTitle">Mark Attendance</h2></div><p>Recording attendance for <strong>${escapeHtml(client.childName)} · ${escapeHtml(client.programmeName)}</strong>.</p><form class="mini-form"><label>Attendance date<input name="attendanceDate" type="date" required value="${escapeAttr(suggestedDate)}"></label><label>Note<textarea name="notes" rows="3" maxlength="1000" placeholder="Optional attendance note"></textarea></label><div class="modal-actions"><button type="button" class="button ghost" data-close>Cancel</button><button class="button primary" type="submit">Record Attendance</button></div></form>`;
+    openModal(content); $('[data-close]', content).addEventListener('click', closeModal);
+    $('form', content).addEventListener('submit', async event => {
+      event.preventDefault(); if (!event.currentTarget.reportValidity()) return;
+      const data = Object.fromEntries(new FormData(event.currentTarget).entries()); data.clientId = client.clientId;
+      try { const result = await server('markAttendance', data); accept(result); toast(result.message, 'success'); closeModal(); await refreshAll(); }
+      catch (error) { showError(error, 'Unable to record attendance. Please try again'); }
+    });
+  }
+
+  function openExtension(client) {
+    const content = document.createElement('div');
+    content.innerHTML = `<div class="modal-header"><p class="eyebrow">Add sessions</p><h2 id="modalTitle">Extend Plan</h2></div><p><strong>${escapeHtml(client.childName)} · ${escapeHtml(client.programmeName)}</strong> currently has ${client.planDays} plan days and ${client.sessionsRemaining} remaining.</p><form class="mini-form"><div class="session-date-field"><label>New session dates</label><p class="field-help">Dates already in this plan cannot be added again.</p><div class="date-adder"><input name="sessionDatePicker" type="date"><button type="button" class="button ghost" data-add-session-date>Add Date</button></div><div class="selected-dates" data-selected-dates></div><p class="form-error hidden" data-date-error>Select at least one session date.</p></div><div class="modal-actions"><button type="button" class="button ghost" data-close>Cancel</button><button class="button primary" type="submit">Add Sessions</button></div></form>`;
+    openModal(content); $('[data-close]', content).addEventListener('click', closeModal);
+    const form = $('form', content);
+    attachSessionDateEditor(form, []);
+    form.elements.sessionDatePicker.value = localToday();
+    form.addEventListener('submit', async event => {
+      event.preventDefault(); if (!event.currentTarget.reportValidity()) return;
+      if (!form._sessionDates.length) { $('[data-date-error]', form).classList.remove('hidden'); return; }
+      try { const result = await server('extendPlan', { clientId: client.clientId, sessionDates: form._sessionDates }); accept(result); toast(result.message, 'success'); closeModal(); await refreshAll(); }
+      catch (error) { showError(error, 'Unable to extend the plan.'); }
+    });
+  }
+
+  async function openDetails(clientId) {
+    try {
+      const result = await server('getClientDetails', clientId); accept(result);
+      const c = result.client; const content = document.createElement('div');
+      const history = result.attendance || [];
+      content.innerHTML = `<div class="modal-header"><p class="eyebrow">${escapeHtml(c.clientId)}</p><h2 id="modalTitle">${escapeHtml(c.childName)}</h2></div>${c.sessionsRemaining === 0 ? '<div class="plan-completed">✓ Plan Completed</div>' : ''}<div class="details-grid">${detail('Programme',c.programmeName || 'Unassigned')}${detail('Parent',c.parentName)}${detail('Contact',c.contactNumber)}${detail('Instagram',c.parentInstagramId || '—')}${detail('Age',c.childAge)}${detail('Gender',c.gender || 'Not specified')}${detail('Plan days',c.planDays)}${detail('Attended',c.sessionsAttended)}${detail('Remaining',c.sessionsRemaining)}${detail('Status',c.status)}${detail('Notes',c.notes || '—')}</div><h3>Scheduled dates</h3><div class="session-date-list">${(c.sessionDates || []).map(date => `<span class="session-date-label">${prettyDate(date)}</span>`).join('') || '<span class="meta">No confirmed dates.</span>'}</div><div class="history"><h3>Attendance history</h3><div data-history>${history.length ? history.map(a => `<div class="history-row"><strong>${prettyDate(a.attendanceDate)}<br><small>${escapeHtml(a.status)}</small></strong><p>${escapeHtml(a.notes || 'No note')}<br><small>Recorded ${prettyDateTime(a.recordedAt)}</small></p><button class="button danger" data-undo="${escapeAttr(a.attendanceId)}">Undo</button></div>`).join('') : '<p class="meta">No attendance recorded yet.</p>'}</div></div>`;
+      openModal(content);
+      $('[data-history]', content).addEventListener('click', event => {
+        const button = event.target.closest('[data-undo]'); if (button) confirmUndo(button.dataset.undo, clientId);
+      });
+    } catch (error) { showError(error, 'Unable to load client details.'); }
+  }
+
+  function confirmUndo(attendanceId, clientId) {
+    openConfirm('Undo attendance?', 'This removes the attendance entry and recalculates the session totals.', async () => {
+      try { const result = await server('undoAttendance', attendanceId); accept(result); toast(result.message, 'success'); closeModal(); await refreshAll(); await openDetails(clientId); }
+      catch (error) { showError(error, 'Unable to undo attendance.'); }
+    }, 'Undo Attendance');
+  }
+
+  function changeStatus(client) {
+    const status = client.status === 'Inactive' ? 'Active' : 'Inactive';
+    openConfirm(status === 'Inactive' ? 'Deactivate this enrolment?' : 'Reactivate this enrolment?', status === 'Inactive' ? 'The record and attendance history will be kept.' : 'The client will be able to record attendance again if sessions remain.', async () => {
+      try { const result = await server('updateClientStatus', client.clientId, status); accept(result); toast(result.message, 'success'); closeModal(); await refreshAll(); }
+      catch (error) { showError(error, 'Unable to update status.'); }
+    }, status === 'Inactive' ? 'Mark Inactive' : 'Activate');
+  }
+
+  function openConfirm(title, message, onConfirm, confirmLabel = 'Save Anyway') {
+    const content = document.createElement('div');
+    content.innerHTML = `<div class="modal-header"><p class="eyebrow">Please confirm</p><h2 id="modalTitle">${escapeHtml(title)}</h2></div><div class="warning-box">${escapeHtml(message)}</div><div class="modal-actions"><button class="button ghost" data-close>Cancel</button><button class="button primary" data-confirm>${escapeHtml(confirmLabel)}</button></div>`;
+    openModal(content); $('[data-close]', content).addEventListener('click', closeModal); $('[data-confirm]', content).addEventListener('click', onConfirm);
+  }
+
+  function openModal(content) { $('#modalContent').replaceChildren(content); $('.modal').scrollTop=0; $('#modalBackdrop').classList.remove('hidden'); document.body.style.overflow = 'hidden'; }
+  function closeModal() { $('#modalBackdrop').classList.add('hidden'); $('#modalContent').replaceChildren(); document.body.style.overflow = ''; }
+  function setLoading(active) { state.busy += active ? 1 : -1; state.busy = Math.max(0, state.busy); $('#loading').classList.toggle('hidden', state.busy === 0); }
+  function accept(result) { if (!result || result.success !== true) { const message = result && result.message ? result.message : 'Something went wrong.'; if (/session has expired|no longer has access/i.test(message)) forceSignOut(); throw new Error(message); } return result; }
+  function showError(error, fallback) { toast(error && error.message ? error.message : fallback, 'error'); }
+  function toast(message, type) { const node = document.createElement('div'); node.className = 'toast ' + (type || ''); node.textContent = message; $('#toastRegion').appendChild(node); setTimeout(() => node.remove(), 4500); }
+  function detail(label, value) { return `<div class="detail"><small>${escapeHtml(label)}</small><strong>${escapeHtml(value)}</strong></div>`; }
+  function statusBadge(status) { return `<span class="status ${String(status).toLowerCase()}">${escapeHtml(status)}</span>`; }
+  function whatsappPhone(phone) { const digits = String(phone).replace(/\D/g, ''); return digits.startsWith('03') ? '92' + digits.slice(1) : digits; }
+  function localToday() {
+    const parts = new Intl.DateTimeFormat('en', { timeZone: 'Asia/Karachi', year: 'numeric', month: '2-digit', day: '2-digit' })
+      .formatToParts(new Date()).reduce((all, part) => (all[part.type] = part.value, all), {});
+    return `${parts.year}-${parts.month}-${parts.day}`;
+  }
+  function genderIcon(gender) {
+    if (gender === 'Male') return '👦';
+    if (gender === 'Female') return '👧';
+    return '🧒';
+  }
+
+  function genderClass(gender) {
+    if (gender === 'Male') return 'gender-male';
+    if (gender === 'Female') return 'gender-female';
+    return 'gender-neutral';
+  }
+  function prettyScheduleDate(value) {
+    const [year, month, day] = String(value).split('-').map(Number);
+    const date = new Date(year, month - 1, day);
+    return date.toLocaleDateString('en-PK', { weekday: 'short', day: 'numeric', month: 'short' });
+  }
+  function prettyDate(value) { if (!value) return '—'; const [y,m,d] = String(value).slice(0,10).split('-'); return `${d}/${m}/${y}`; }
+  function formatMoney(value) { return Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+  function prettyDateTime(value) { if (!value) return '—'; const date = new Date(value); return Number.isNaN(date.getTime()) ? prettyDate(value) : date.toLocaleString(); }
+  function escapeHtml(value) { return String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[char])); }
+  function escapeAttr(value) { return escapeHtml(value).replace(/`/g, '&#096;'); }
+})();
+</script>

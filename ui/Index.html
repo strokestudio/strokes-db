@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Strokes Art Studio</title>
+  <link rel="stylesheet" href="/studio.css">
+</head>
+<body class="auth-locked">
+  <div id="loading" class="loading-overlay hidden" role="status" aria-live="polite">
+    <div class="spinner"></div><span id="loadingText">Loading…</span>
+  </div>
+  <div id="toastRegion" class="toast-region" aria-live="polite"></div>
+
+  <section id="authScreen" class="auth-screen">
+    <div class="login-card">
+      <div class="brand-mark" aria-hidden="true">🎨</div>
+      <p class="eyebrow">Secure studio access</p>
+      <h1>Strokes Art Studio</h1>
+      <p class="login-copy">Use your approved ChatGPT account. If you use Google to sign in to ChatGPT, choose Continue with Google on the next screen.</p>
+      <p id="loginError" class="form-error hidden" role="alert"></p>
+      <a class="button primary" href="/signin-with-chatgpt?return_to=/" target="_top">Sign in with ChatGPT</a>
+    </div>
+  </section>
+
+  <header class="app-header">
+    <div class="brand-mark" aria-hidden="true">🎨</div>
+    <div><p class="eyebrow">Student management</p><h1>Strokes Art Studio</h1></div>
+    <div class="header-actions">
+      <div class="signed-in-user">
+        <small>Signed in as</small>
+        <strong id="currentUserName"></strong>
+      </div>
+      <button class="button ghost" id="programmesButton">Programmes</button>
+      <button class="button ghost" id="manageUsersButton">Users</button>
+      <button class="button ghost" id="financeButton">Finances</button>
+      <button class="button ghost" id="logoutButton">Sign Out</button>
+      <button class="button primary header-add" data-action="add">+ Add student</button>
+    </div>
+  </header>
+
+  <main id="dashboardPage">
+    <section class="summary-grid" aria-label="Dashboard summary">
+      <article class="summary-card purple"><span>👨‍👩‍👧</span><div><strong id="totalClients">—</strong><p>Students</p></div></article>
+      <article class="summary-card teal"><span>✨</span><div><strong id="activeClients">—</strong><p>Active enrolments</p></div></article>
+      <article class="summary-card coral"><span>✓</span><div><strong id="sessionsToday">—</strong><p>Scheduled today</p></div></article>
+      <article class="summary-card yellow"><span>⚠</span><div><strong id="lowSessions">—</strong><p>Low sessions (≤ 2)</p></div></article>
+    </section>
+
+    <section class="panel schedule-panel">
+      <div class="panel-heading">
+        <div><p class="eyebrow">Attendance</p><h2>Session Schedule</h2></div>
+        <label class="schedule-start">Show from <input id="scheduleStartDate" type="date"></label>
+      </div>
+      <div id="scheduleDays" class="schedule-days"></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-heading"><div><p class="eyebrow">Studio directory</p><h2>Students</h2></div><button class="button ghost" id="refreshButton">↻ Refresh</button></div>
+      <div class="toolbar">
+        <label class="search-field"><span class="sr-only">Search students</span><span>⌕</span><input id="searchInput" type="search" placeholder="Search name, phone or plan ID…" autocomplete="off"></label>
+        <label><span class="sr-only">Filter by programme</span><select id="programmeFilter"></select></label>
+        <label><span class="sr-only">Filter status</span><select id="statusFilter"><option value="All">All statuses</option><option>Not enrolled</option><option>Active</option><option>Completed</option><option>Inactive</option></select></label>
+        <label><span class="sr-only">Sort students</span><select id="sortSelect"><option value="newest">Newest registration</option><option value="childName">Child name</option><option value="remaining">Sessions remaining</option></select></label>
+      </div>
+
+      <div id="studentsList"></div>
+      <div class="directory-footer"><span id="directoryCount" aria-live="polite"></span><button class="button ghost" id="moreStudents">Show more</button></div>
+      <div id="emptyState" class="empty-state hidden"><div>🖌️</div><h3>No students found</h3><p>Try another search or add your first studio family.</p></div>
+    </section>
+  </main>
+
+  <main id="financePage" class="hidden">
+    <section class="panel">
+      <div class="panel-heading"><div><p class="eyebrow">Studio finances</p><h2>Payments, Expenses &amp; Profit</h2></div><button class="button ghost" id="backToDashboardButton">Dashboard</button></div>
+      <form id="financeRangeForm" class="finance-range"><label>Start date<input id="financeStartDate" type="date" required></label><label>End date<input id="financeEndDate" type="date" required></label><button class="button primary" type="submit">View Report</button></form>
+      <div class="finance-summary"><article class="finance-card income"><small>Incoming payments</small><strong id="financeIncome">0.00</strong></article><article class="finance-card outgoing"><small>Outgoing expenses</small><strong id="financeOutgoing">0.00</strong></article><article class="finance-card profit"><small>Profit</small><strong id="financeProfit">0.00</strong></article></div>
+    </section>
+    <section class="finance-entry-grid">
+      <section class="panel"><div class="panel-heading"><div><p class="eyebrow">Incoming</p><h2>Add Payment</h2></div></div><form id="paymentForm" class="mini-form"><label>Student / programme<select name="clientId" id="paymentClientId" required><option value="">Select an enrolment</option></select></label><label>Payment date<input name="paymentDate" type="date" required></label><label>Amount<input name="amount" type="number" min="0.01" step="0.01" required></label><label>Note<textarea name="notes" rows="2" maxlength="1000" placeholder="Optional payment note"></textarea></label><button class="button primary" type="submit">Save Payment</button></form></section>
+      <section class="panel"><div class="panel-heading"><div><p class="eyebrow">Outgoing</p><h2>Add Expense</h2></div></div><form id="expenseForm" class="mini-form"><label>Expense date<input name="expenseDate" type="date" required></label><label>Description<input name="description" maxlength="200" required placeholder="e.g. Art supplies"></label><label>Amount<input name="amount" type="number" min="0.01" step="0.01" required></label><label>Note<textarea name="notes" rows="2" maxlength="1000" placeholder="Optional expense note"></textarea></label><button class="button primary" type="submit">Save Expense</button></form></section>
+    </section>
+    <section class="panel"><div class="panel-heading"><div><p class="eyebrow">Selected period</p><h2>Recorded Transactions</h2></div></div><div class="finance-tables"><div><h3>Payments</h3><div class="table-wrap"><table><thead><tr><th>Date</th><th>Student / programme</th><th>Amount</th><th>Note</th></tr></thead><tbody id="paymentsTableBody"></tbody></table></div></div><div><h3>Expenses</h3><div class="table-wrap"><table><thead><tr><th>Date</th><th>Description</th><th>Amount</th><th>Note</th></tr></thead><tbody id="expensesTableBody"></tbody></table></div></div></div></section>
+  </main>
+
+  <div id="modalBackdrop" class="modal-backdrop hidden">
+    <section class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <button class="icon-button modal-close" id="modalClose" aria-label="Close">×</button>
+      <div id="modalContent"></div>
+    </section>
+  </div>
+
+  <template id="clientFormTemplate">
+    <div class="modal-header"><p class="eyebrow">Student profile</p><h2 id="modalTitle" data-title>Add student</h2></div>
+    <form id="clientForm" novalidate>
+      <input type="hidden" name="studentId">
+      <div class="form-grid">
+        <label>Parent name <em>*</em><input name="parentName" required maxlength="150" autocomplete="name"></label>
+        <label>Active contact number <em>*</em><input name="contactNumber" required inputmode="tel" placeholder="0300 1234567" autocomplete="tel"><span class="field-help">Saved in 92 format automatically.</span></label>
+        <label>Parent Instagram ID<input name="parentInstagramId" maxlength="100" placeholder="@username"></label>
+        <label>Child name <em>*</em><input name="childName" required maxlength="150"></label>
+        <label>Age in years <em>*</em><input name="childAge" required type="number" min="0.1" max="25" step="0.01"></label>
+        <label>Gender<select name="gender">
+          <option value="">Not specified</option>
+          <option value="Male">Male</option>
+          <option value="Female">Female</option>
+          <option value="Other">Other</option>
+          <option value="Prefer not to say">Prefer not to say</option>
+        </select></label>
+      </div>
+      <div class="modal-actions"><button type="button" class="button ghost" data-close>Cancel</button><button type="submit" class="button ghost" data-profile>Save only</button><button type="submit" class="button primary" data-enrol>Save &amp; enrol</button></div>
+    </form>
+  </template>
+  <template id="planTemplate">
+    <div class="modal-header"><p class="eyebrow" data-context></p><h2 id="modalTitle">Enrol student</h2></div>
+    <form id="planForm">
+      <div class="form-grid">
+        <label>Programme <em>*</em><select name="programmeId" required></select><span class="field-help" data-age></span></label>
+        <label data-paid-amount-field>Initial payment (PKR)<input name="paidAmount" type="number" min="0.01" step="0.01" placeholder="Optional initial payment"><span class="field-help">A payment record is created when this is entered.</span></label>
+        <div class="full session-date-field">
+          <label>Session dates <em>*</em></label>
+          <p class="field-help">Generate the schedule from a plan, then adjust individual dates if needed.</p>
+          <div class="schedule-builder">
+            <label>Start date<input name="scheduleStartDate" type="date"></label>
+            <label>Number of days<input name="scheduleDayCount" type="number" min="1" max="365" step="1" placeholder="e.g. 12"></label>
+            <label>Plan type<select name="schedulePlanType">
+              <option value="">Select a pattern</option>
+              <option value="weekdays">Monday to Friday</option>
+              <option value="saturday">Every Saturday</option>
+              <option value="sunday">Every Sunday</option>
+              <option value="first-third-sat">1st and 3rd Saturdays</option>
+              <option value="first-third-sun">1st and 3rd Sundays</option>
+              <option value="mon-tue-wed-evening">Mon-Tues-Wed — 5:00–6:30</option>
+              <option value="fri-sat-sun-afternoon">Fri-Sat-Sun — 3:00–6:30</option>
+              <option value="mon-tue-wed-morning">Mon-Tues-Wed — 10:30–12:00</option>
+            </select></label>
+            <button type="button" class="button primary" data-generate-session-dates>Generate Dates</button>
+          </div>
+          <p class="builder-message hidden" data-builder-message role="status"></p>
+          <div class="manual-date-heading"><strong>Selected dates</strong><span>Click a date to remove it, or add another date manually.</span></div>
+          <div class="date-adder">
+            <input aria-label="Choose a session date" name="sessionDatePicker" type="date">
+            <button type="button" class="button ghost" data-add-session-date>Add Date</button>
+          </div>
+          <div class="selected-dates" data-selected-dates aria-live="polite"></div>
+          <p class="form-error hidden" data-date-error>Select at least one session date.</p>
+        </div>
+        <label class="full">Notes <textarea name="notes" maxlength="1000" rows="3" placeholder="Optional notes about the child or sessions"></textarea></label>
+      </div>
+      <div class="modal-actions"><button type="button" class="button ghost" data-close>Cancel</button><button type="submit" class="button primary" data-submit>Enrol student</button></div>
+    </form>
+  </template>
+
+  <script src="/studio.js" defer></script>
+</body>
+</html>
