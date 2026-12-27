@@ -117,3 +117,40 @@ test('catalogue requires an admin and closed programmes reject new plans',async(
   assert.equal((await ok('getDashboard',day)).clients.length,0);
   assert.equal((await ok('getFinanceReport','2020-01-01','2099-01-01')).summary.income,0);
 });
+
+test('existing catalogues gain Winter Camp and Others once, without reopening closed camps', async()=>{
+  const {DB,ok,call}=studio();
+  DB.prepare("INSERT INTO programmes VALUES ('legacy','Old Workshop',NULL,NULL,1)").run();
+  const first = await ok('getStudio',day);
+  assert.deepEqual(first.programmes.map(p=>p.name),['Old Workshop','Winter Camp','Others']);
+  await ok('saveProgramme',{programmeId:'winter-camp',name:'Winter Camp',active:false});
+  assert.equal((await call('saveProgramme',{programmeId:'others',name:'Renamed'})).success,false);
+  const again=await ok('getDashboard',day);
+  assert.equal(again.programmes.length,3);
+  assert.equal(again.programmes.find(p=>p.name==='Winter Camp').active,0);
+});
+
+test('teachers can describe one-off sessions, keep separate rosters and enter earlier payment dates',async()=>{
+  const {ok,request}=studio();
+  await ok('getStudio',day);
+  const email='teacher@example.test';
+  await ok('saveAllowedUser',{email,name:'Example',active:true,role:'Teacher'});
+  const {studentId}=await ok('saveStudent',profile);
+  const plan={studentId,programmeId:'others',sessionDates:[day],paidAmount:'1500',paymentDate:'2026-12-18'};
+  assert.equal((await request(email,'enrolStudent',{...plan,programmeDescription:'  '})).success,false);
+  const saved=await request(email,'enrolStudent',{...plan,programmeDescription:'Clay workshop'});
+  assert.equal(saved.success,true);
+  const {clientId}=saved;
+  const other=await ok('saveStudent',{...profile,childName:'Second'});
+  const second=await ok('enrolStudent',{studentId:other.studentId,programmeId:'others',sessionDates:[day],programmeDescription:'Book club'});
+  const report=await ok('getFinancePage','2026-12-18','2026-12-18');
+  assert.equal(report.summary.income,1500);
+  assert.equal(report.payments[0].programmeName,'Others · Clay workshop');
+  const {client}=await ok('getClientDetails',clientId);
+  assert.equal(client.programmeDescription,'Clay workshop');
+  await ok('updateClient',{...client,programmeDescription:'Clay class'});
+  const schedule=await ok('getSessionSchedule',day,1);
+  assert.equal(schedule.schedule[0].clients.find(c=>c.clientId===clientId).programmeName,'Others · Clay class');
+  await ok('saveDailyAttendance',{attendanceDate:day,programmeId:'others',programmeDescription:'Clay class',rosterIds:[clientId],presentClientIds:[clientId]});
+  assert.equal((await ok('getClientDetails',second.clientId)).attendance.length,0);
+});
