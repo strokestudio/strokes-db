@@ -170,7 +170,17 @@ function studentInput(payload) {
   };
 }
 
-const clientFields = `clientId, studentId, programmeId, (SELECT name FROM programmes p WHERE p.programmeId=clients.programmeId) AS programmeName, parentName, contactNumber, childName, childAge, startDate, planDays,
+function description(programmeId, value) {
+  return programmeId === 'others' ? required(value, 'Programme description', 80) : '';
+}
+
+function programmeLabel(alias) {
+  return `(SELECT CASE WHEN ${alias}.programmeId='others'
+    THEN name || ' · ' || ${alias}.programmeDescription ELSE name END
+    FROM programmes p WHERE p.programmeId=${alias}.programmeId)`;
+}
+
+const clientFields = `clientId, studentId, programmeId, programmeDescription, ${programmeLabel('clients')} AS programmeName, parentName, contactNumber, childName, childAge, startDate, planDays,
   sessionsAttended, sessionsRemaining, status, notes, createdAt, updatedAt, sessionDates,
   gender, parentInstagramId, paidAmount / 100.0 AS paidAmount`;
 
@@ -179,7 +189,7 @@ function clientOutput(row) {
 }
 
 function scheduleQuery(db, dates) {
-  return db.prepare(`SELECT s.sessionDate, c.clientId, c.childName, c.parentName, c.contactNumber, c.gender, c.programmeId, (SELECT name FROM programmes p WHERE p.programmeId=c.programmeId) AS programmeName,
+  return db.prepare(`SELECT s.sessionDate, c.clientId, c.childName, c.parentName, c.contactNumber, c.gender, c.programmeId, c.programmeDescription, ${programmeLabel('c')} AS programmeName,
     COALESCE(a.status, 'Pending') AS attendanceStatus
     FROM session_dates s JOIN clients c ON c.clientId = s.clientId
     LEFT JOIN attendance a ON a.clientId = s.clientId AND a.attendanceDate = s.sessionDate
@@ -199,8 +209,8 @@ async function getDashboard(db, start) {
   await prepareDirectory(db);
   const [students, programmes, clients, schedule, todayCount] = await db.batch([
     db.prepare('SELECT studentId,childName,childAge,gender,parentName,contactNumber,parentInstagramId,createdAt FROM students ORDER BY createdAt DESC, studentId DESC'),
-    db.prepare('SELECT * FROM programmes ORDER BY name COLLATE NOCASE'),
-    db.prepare(`SELECT clientId,studentId,programmeId,status,planDays,sessionsRemaining,sessionsAttended,startDate,
+    db.prepare(`SELECT * FROM programmes ORDER BY programmeId='others', name COLLATE NOCASE`),
+    db.prepare(`SELECT clientId,studentId,programmeId,programmeDescription,status,planDays,sessionsRemaining,sessionsAttended,startDate,
       (SELECT min(sessionDate) FROM session_dates s WHERE s.clientId=clients.clientId AND sessionDate>=?
         AND NOT EXISTS (SELECT 1 FROM attendance a WHERE a.clientId=s.clientId AND a.attendanceDate=s.sessionDate)) AS nextDate,
       COALESCE((SELECT sum(amount)/100.0 FROM payments t WHERE t.clientId=clients.clientId), paidAmount/100.0) AS totalPaid
@@ -261,6 +271,7 @@ async function saveStudent(db, payload = {}) {
 async function saveProgramme(db, payload = {}) {
   const id = payload.programmeId ? required(payload.programmeId, 'Programme') : 'P-' + crypto.randomUUID();
   const name = required(payload.name, 'Programme name', 80);
+  if (id === 'others' || name.toLowerCase() === 'others') throw new InputError('Others is reserved for one-off activities.');
   const age = value => {
     if (!text(value)) return null;
     const n = Number(value);
@@ -288,25 +299,25 @@ async function enrolStudent(db, payload = {}) {
   const key = crypto.randomUUID();
   const batch = [db.prepare(`INSERT INTO clients (clientId,parentName,contactNumber,childName,childNameKey,contactKey,
     childAge,startDate,planDays,status,notes,createdAt,updatedAt,sessionDates,gender,parentInstagramId,
-    paidAmount,registrationKey,studentId,programmeId)
+    paidAmount,registrationKey,studentId,programmeId,programmeDescription)
     SELECT ? || printf('%04d', COALESCE((SELECT max(CAST(substr(clientId,9) AS INTEGER))
       FROM clients WHERE clientId>=? AND clientId<?),0)+1),
       s.parentName,s.contactNumber,s.childName,s.childNameKey,s.contactKey,s.childAge,?,?,'Active',?,?,?,?,s.gender,
-      s.parentInstagramId,?,?,s.studentId,p.programmeId
+      s.parentInstagramId,?,?,s.studentId,p.programmeId,?
     FROM students s JOIN programmes p ON p.programmeId=? AND p.active=1
     WHERE s.studentId=? RETURNING clientId`).bind(prefix,prefix,prefix.slice(0,-1)+'.',dates[0],dates.length,
-      text(payload.notes,1000),now,now,JSON.stringify(dates),paid,key,programme,id)];
+      text(payload.notes,1000),now,now,JSON.stringify(dates),paid,key,description(programme,payload.programmeDescription),programme,id)];
   if (paid !== null) batch.push(db.prepare(`INSERT INTO payments SELECT ?,?,clientId,parentName,childName,
-    paidAmount,'Initial payment',? FROM clients WHERE registrationKey=?`).bind('PM-'+key,day,now,key));
+    paidAmount,'Initial payment',? FROM clients WHERE registrationKey=?`).bind('PM-'+key,date(payload.paymentDate || day),now,key));
   const [saved] = await db.batch(batch);
   if (!saved.results.length) throw new InputError('Select a student and an open programme.');
   return ok('Enrolment saved', saved.results[0]);
 }
 
 async function assignProgramme(db, payload = {}) {
-  const result = await db.prepare(`UPDATE clients SET programmeId=?,updatedAt=? WHERE clientId=? AND programmeId IS NULL
+  const result = await db.prepare(`UPDATE clients SET programmeId=?,programmeDescription=?,updatedAt=? WHERE clientId=? AND programmeId IS NULL
     AND EXISTS (SELECT 1 FROM programmes WHERE programmeId=? AND active=1) RETURNING clientId`)
-    .bind(required(payload.programmeId,'Programme'),new Date().toISOString(),required(payload.clientId,'Plan'),payload.programmeId).first();
+    .bind(required(payload.programmeId,'Programme'),description(payload.programmeId,payload.programmeDescription),new Date().toISOString(),required(payload.clientId,'Plan'),payload.programmeId).first();
   if (!result) throw new InputError('This plan is already assigned or the programme is closed.');
   return ok('Programme assigned', result);
 }
@@ -314,15 +325,18 @@ async function assignProgramme(db, payload = {}) {
 async function updateClient(db, payload = {}) {
   const dates = sessionDates(payload.sessionDates);
   const id = required(payload.clientId,'Plan');
+  const details = text(payload.programmeDescription,80);
   const saved = await db.prepare(`UPDATE clients SET
+    programmeDescription=CASE WHEN programmeId='others' THEN ? ELSE '' END,
     startDate=?,planDays=?,notes=?,updatedAt=?,sessionDates=?,
     status=CASE WHEN status='Inactive' THEN status WHEN sessionsAttended=? THEN 'Completed' ELSE 'Active' END
     WHERE clientId=? AND sessionsAttended<=? AND updatedAt=?
+    AND (programmeId IS NOT 'others' OR ? <> '')
     AND NOT EXISTS (SELECT 1 FROM attendance a JOIN session_dates s
       ON s.clientId=a.clientId AND s.sessionDate=a.attendanceDate
       WHERE a.clientId=? AND s.sessionDate NOT IN (SELECT value FROM json_each(?)))
-    RETURNING clientId`).bind(dates[0],dates.length,text(payload.notes,1000),new Date().toISOString(),
-      JSON.stringify(dates),dates.length,id,dates.length,required(payload.updatedAt,'Plan version'),id,JSON.stringify(dates)).first();
+    RETURNING clientId`).bind(details,dates[0],dates.length,text(payload.notes,1000),new Date().toISOString(),
+      JSON.stringify(dates),dates.length,id,dates.length,required(payload.updatedAt,'Plan version'),details,id,JSON.stringify(dates)).first();
   if (!saved) throw new InputError('Keep recorded dates and attended sessions. Refresh if the plan has changed.');
   return ok('Plan updated', saved);
 }
@@ -363,7 +377,7 @@ async function saveDailyAttendance(db, payload = {}) {
   const programme = payload.programmeId === null ? null : required(payload.programmeId, 'Programme');
   const saved = await db.prepare(`WITH roster AS (
       SELECT c.clientId,c.parentName,c.childName FROM session_dates s JOIN clients c USING (clientId)
-      WHERE sessionDate=? AND c.status<>'Inactive' AND c.programmeId IS ?
+      WHERE sessionDate=? AND c.status<>'Inactive' AND c.programmeId IS ? AND c.programmeDescription=?
         AND (c.sessionsRemaining>0 OR EXISTS (SELECT 1 FROM attendance a
           WHERE a.clientId=c.clientId AND a.attendanceDate=s.sessionDate AND a.status='Present'))
     ), present AS (SELECT value AS clientId FROM json_each(?))
@@ -377,7 +391,7 @@ async function saveDailyAttendance(db, payload = {}) {
         notes=CASE WHEN attendance.status<>excluded.status THEN excluded.notes ELSE attendance.notes END,
         recordedAt=CASE WHEN attendance.status<>excluded.status THEN excluded.recordedAt ELSE attendance.recordedAt END,
         status=excluded.status RETURNING clientId`)
-    .bind(day,programme,JSON.stringify(present),day,new Date().toISOString(),ids.length,JSON.stringify(ids)).all();
+    .bind(day,programme,description(programme,payload.programmeDescription),JSON.stringify(present),day,new Date().toISOString(),ids.length,JSON.stringify(ids)).all();
   if (!saved.results.length) throw new InputError('The roster has changed. Refresh the schedule before saving.');
   return ok('Attendance saved for ' + day, { presentCount: present.length, absentCount: ids.length - present.length });
 }
@@ -429,10 +443,13 @@ async function finance(db, start, end, includeClients) {
   end = date(end);
   if (start > end) throw new InputError('Start date cannot be after end date.');
   const statements = [
-    db.prepare('SELECT payments.*, (SELECT name FROM clients c JOIN programmes p USING (programmeId) WHERE c.clientId=payments.clientId) AS programmeName FROM payments WHERE paymentDate BETWEEN ? AND ? ORDER BY paymentDate DESC, createdAt DESC').bind(start, end),
+    db.prepare(`SELECT payments.*, ${programmeLabel('c')} AS programmeName
+      FROM payments LEFT JOIN clients c USING (clientId)
+      WHERE paymentDate BETWEEN ? AND ? ORDER BY paymentDate DESC, payments.createdAt DESC`).bind(start, end),
     db.prepare('SELECT * FROM expenses WHERE expenseDate BETWEEN ? AND ? ORDER BY expenseDate DESC, createdAt DESC').bind(start, end)
   ];
-  if (includeClients) statements.push(db.prepare('SELECT clientId, parentName, childName, p.name AS programmeName, startDate FROM clients LEFT JOIN programmes p USING (programmeId) ORDER BY childName COLLATE NOCASE, startDate DESC'));
+  if (includeClients) statements.push(db.prepare(`SELECT clientId, parentName, childName, ${programmeLabel('c')} AS programmeName,
+    startDate FROM clients c ORDER BY childName COLLATE NOCASE, startDate DESC`));
   const [payments, expenses, clients] = await db.batch(statements);
   const income = payments.results.reduce((total, item) => total + item.amount, 0);
   const outgoing = expenses.results.reduce((total, item) => total + item.amount, 0);
