@@ -208,7 +208,7 @@
       const student = state.students.get(c.studentId);
       const programme = byId.get(c.programmeId);
       if (programme && c.status==='Active') programme.count++;
-      student.plans.push({...c,childName:student.childName,programmeName:programme?.name || 'Unassigned'});
+      student.plans.push({...c,childName:student.childName,programmeName:c.programmeDescription ? 'Others · '+c.programmeDescription : programme?.name || 'Unassigned'});
     }
     const filter = $('#programmeFilter');
     const previous = filter.value;
@@ -449,8 +449,9 @@
     const clients = day.clients || [];
     const groups = new Map();
     for (const client of clients) {
-      if (!groups.has(client.programmeId)) groups.set(client.programmeId,[]);
-      groups.get(client.programmeId).push(client);
+      const key = JSON.stringify([client.programmeId,client.programmeDescription]);
+      if (!groups.has(key)) groups.set(key,[]);
+      groups.get(key).push(client);
     }
     if (groups.size>1) {
       content.innerHTML = `<div class="modal-header"><p class="eyebrow">${prettyScheduleDate(day.date)}</p>
@@ -485,7 +486,7 @@
       event.preventDefault();
       const presentClientIds = boxes().filter(box => box.checked).map(box => box.value);
       try {
-        const result = await server('saveDailyAttendance', { attendanceDate: day.date, presentClientIds, programmeId:clients[0].programmeId, rosterIds:clients.map(c=>c.clientId) });
+        const result = await server('saveDailyAttendance', { attendanceDate: day.date, presentClientIds, programmeId:clients[0].programmeId, programmeDescription:clients[0].programmeDescription, rosterIds:clients.map(c=>c.clientId) });
         accept(result);
         toast(`${result.presentCount} present · ${result.absentCount} absent`, 'success');
         closeModal();
@@ -555,9 +556,24 @@
     $('#modalTitle').textContent = $('[data-submit]',form).textContent = title;
     $('[data-context]').textContent = student.childName+' · Age '+student.childAge+(plan?' · '+plan.clientId:'');
     const select = form.elements.programmeId;
+    const other = form.elements.programmeDescription;
+    const hint = $('[data-age]',form);
+    function showProgramme() {
+      const p = state.programmes.find(p=>p.programmeId===select.value);
+      const oneOff = select.value==='others';
+      other.disabled = !oneOff;
+      other.required = oneOff;
+      $('[data-other]',form).classList.toggle('hidden',!oneOff);
+      const outside = p && ((p.minAge!=null && student.childAge<p.minAge) || (p.maxAge!=null && student.childAge>p.maxAge));
+      hint.textContent = oneOff ? 'For a one-off activity outside the catalogue.' :
+        p ? ageGuide(p)+(outside?' · Check age suitability before enrolling.':'') : '';
+      hint.classList.toggle('caution',!!outside);
+    }
+    const quick = $('#quickProgramme',form);
     if (editing) {
-      select.add(new Option(plan.programmeName || 'Unassigned', plan.programmeId || ''));
+      select.add(new Option(plan.programmeId==='others'?'Others':plan.programmeName || 'Unassigned',plan.programmeId || ''));
       select.disabled=true;
+      other.value=plan.programmeDescription || '';
       $('[data-submit]',form).textContent='Save plan';
     } else {
       select.add(new Option('Choose a programme',''));
@@ -567,20 +583,71 @@
         option.disabled=duplicate;
         select.add(option);
       }
-      const hint = $('[data-age]',form);
-      hint.textContent = select.length===1 ? 'Ask an administrator to open a programme.' : '';
-      select.onchange = () => {
-        const p = state.programmes.find(p=>p.programmeId===select.value);
-        const outside = p && ((p.minAge!=null && student.childAge<p.minAge) || (p.maxAge!=null && student.childAge>p.maxAge));
-        hint.textContent = p ? ageGuide(p)+(outside?' · Check age suitability before enrolling.':'') : '';
-        hint.classList.toggle('caution',!!outside);
+      select.onchange = showProgramme;
+      if (state.user.role==='Admin') {
+        const toggle = $('[data-quick-add]',form);
+        const name = $('[data-new-name]',form);
+        const error = $('[data-quick-error]',form);
+        const save = $('[data-create]',form);
+        toggle.classList.remove('hidden');
+        function expand(open) {
+          toggle.setAttribute('aria-expanded',String(open));
+          quick.classList.toggle('hidden',!open);
+          error.classList.add('hidden');
+          name.disabled=!open;
+          select.disabled=open;
+          $('[data-submit]',form).disabled=open;
+          (open?name:select).focus();
+        }
+        toggle.onclick=()=>expand(quick.classList.contains('hidden'));
+        $('[data-cancel-quick]',form).onclick=()=>expand(false);
+        name.onkeydown=e=>{
+          if (e.key==='Enter') { e.preventDefault(); save.click(); }
+        };
+        save.onclick=async()=>{
+          if (state.busy) return;
+          const value=name.value.trim().replace(/\s+/g,' ');
+          try {
+            if (!value) throw new Error('Enter a programme name.');
+            const existing=state.programmes.find(p=>p.name.toLowerCase()===value.toLowerCase());
+            if (existing && !existing.active) throw new Error('This programme is closed. Reopen it in Programmes.');
+            if (existing && [...select.options].find(o=>o.value===existing.programmeId)?.disabled)
+              throw new Error('This student already has an active plan for that programme.');
+            const saved=existing || accept(await server('saveProgramme',{name:value,active:true}));
+            if (!existing) {
+              state.programmes.push({name:value,programmeId:saved.programmeId,active:1,count:0});
+              select.add(new Option(value,saved.programmeId),select.querySelector('option[value="others"]'));
+              $('#programmeFilter').add(new Option(value,saved.programmeId));
+            }
+            select.value=saved.programmeId;
+            name.value='';
+            expand(false);
+            showProgramme();
+            toast(existing?'Existing programme selected':'Programme added and selected','success');
+          } catch (e) {
+            error.textContent=e.message;
+            error.classList.remove('hidden');
+            name.focus();
+          }
+        };
+      }
+    }
+    showProgramme();
+    if (plan) {
+      $('[data-paid-amount-field]',form).remove();
+      $('[data-payment-date]',form).remove();
+    } else {
+      const paid=form.elements.paidAmount, paymentDate=form.elements.paymentDate;
+      paymentDate.value=localToday();
+      paid.oninput=()=>{
+        paymentDate.disabled=!paid.value;
+        paymentDate.required=!!paid.value;
+        $('[data-payment-date]',form).classList.toggle('hidden',!paid.value);
       };
     }
-    if (plan) $('[data-paid-amount-field]',form).remove();
     if (assign) {
       $('.session-date-field',form).remove();
       form.elements.notes.closest('label').remove();
-      select.closest('label').classList.add('full');
       const info = document.createElement('p');
       info.textContent='This keeps the existing dates, attendance and payments. Check the programme before saving.';
       form.prepend(info);
@@ -594,6 +661,11 @@
     form.onsubmit=async event=>{
       event.preventDefault();
       if (state.busy) return;
+      if (!quick.classList.contains('hidden')) return;
+      if (!other.disabled && !other.value.trim()) {
+        other.focus();
+        return toast('Enter a programme description.','error');
+      }
       if (!assign && !form._sessionDates.length) {
         $('[data-date-error]',form).classList.remove('hidden');
         form.elements.sessionDatePicker.focus();
@@ -621,7 +693,7 @@
       <div class="catalogue">${state.programmes.map(p=>`<div>
       <span><strong>${escapeHtml(p.name)}</strong><small>${ageGuide(p)} · ${p.active?'Open':'Closed'} · ${p.count} active</small></span>
       <button class="action-btn" data-list="${escapeAttr(p.programmeId)}">Roster</button>
-      ${state.user.role==='Admin'?`<button class="action-btn" data-edit="${escapeAttr(p.programmeId)}">Edit</button>`:''}</div>`).join('')}</div>`;
+      ${state.user.role==='Admin' && p.programmeId!=='others'?`<button class="action-btn" data-edit="${escapeAttr(p.programmeId)}">Edit</button>`:''}</div>`).join('')}</div>`;
     openModal(el);
     el.onclick=e=>{
       const id=e.target.dataset.list;

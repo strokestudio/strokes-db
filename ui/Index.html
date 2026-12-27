@@ -115,8 +115,27 @@
     <div class="modal-header"><p class="eyebrow" data-context></p><h2 id="modalTitle">Enrol student</h2></div>
     <form id="planForm">
       <div class="form-grid">
-        <label>Programme <em>*</em><select name="programmeId" required></select><span class="field-help" data-age></span></label>
-        <label data-paid-amount-field>Initial payment (PKR)<input name="paidAmount" type="number" min="0.01" step="0.01" placeholder="Optional initial payment"><span class="field-help">A payment record is created when this is entered.</span></label>
+        <div class="full">
+          <div class="programme-row">
+            <label for="programmeChoice">Programme <em>*</em></label>
+            <button type="button" class="action-btn hidden" data-quick-add aria-controls="quickProgramme" aria-expanded="false">+ Add programme</button>
+          </div>
+          <select id="programmeChoice" name="programmeId" required aria-describedby="ageGuide"></select>
+          <span id="ageGuide" class="field-help" data-age></span>
+          <div id="quickProgramme" class="hidden">
+            <label>New programme name<input maxlength="80" data-new-name placeholder="e.g. Spring Camp 2027" disabled></label>
+            <p class="field-help">Give a short course its own name to track attendance and payments together. Close enrolment in Programmes when it ends.</p>
+            <div class="actions"><button type="button" class="action-btn enrol" data-create>Save &amp; select</button>
+            <button type="button" class="action-btn" data-cancel-quick>Cancel</button></div>
+            <p class="form-error hidden" role="alert" data-quick-error></p>
+          </div>
+          <label class="hidden" data-other>Programme description <em>*</em>
+            <input name="programmeDescription" maxlength="80" placeholder="e.g. Clay workshop" disabled>
+            <span class="field-help">This description appears on the plan, attendance roster and payments.</span>
+          </label>
+        </div>
+        <label data-paid-amount-field>Initial payment (PKR)<input name="paidAmount" type="number" min="0.01" step="0.01" placeholder="Optional"></label>
+        <label data-payment-date class="hidden">Payment date<input name="paymentDate" type="date" disabled></label>
         <div class="full session-date-field">
           <label>Session dates <em>*</em></label>
           <p class="field-help">Generate the schedule from a plan, then adjust individual dates if needed.</p>
