@@ -1,0 +1,11 @@
+dist/
+.wrangler/
+node_modules/
+.env*
+*.tar.gz
+*.zip
+*.sqlite*
+*.db
+*.xlsx
+studio.json
+.dev.vars*
