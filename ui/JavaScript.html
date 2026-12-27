@@ -16,24 +16,41 @@
     $('#sortSelect').addEventListener('change', loadClients);
     $('#searchInput').addEventListener('input', loadClients);
     $('#modalClose').addEventListener('click', closeModal);
-    $('#modalBackdrop').addEventListener('click', event => { if (event.target === $('#modalBackdrop')) closeModal(); });
-    document.addEventListener('keydown', event => { if (event.key === 'Escape') closeModal(); });
+    $('#modalBackdrop').addEventListener('click', event => { if (event.target === $('#modalBackdrop') && !state.busy && !$('#transactionForm')) closeModal(); });
+    document.addEventListener('keydown',event=>{
+      if (event.key==='Escape') {
+        if (!state.busy) closeModal();
+        $$('details[open].more-actions, #account[open]').forEach(menu=>menu.open=false);
+      }
+      if (event.key!=='Tab' || $('#modalBackdrop').classList.contains('hidden')) return;
+      const items=$$('button, input, select, textarea, a[href]', $('.modal')).filter(el=>!el.disabled && el.getClientRects().length);
+      const first=items[0], last=items.at(-1);
+      if (event.shiftKey && document.activeElement===first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement===last) { event.preventDefault(); first.focus(); }
+    });
     $('#studentsList').addEventListener('click', handleAction);
     $('#moreStudents').onclick = () => { state.limit += 25; renderClients(); };
     $('#programmesButton').onclick = openProgrammes;
     $('#programmeFilter').onchange = loadClients;
     $('#logoutButton').addEventListener('click', handleLogout);
     $('#manageUsersButton').addEventListener('click', openUserManagement);
-    $('#financeButton').addEventListener('click', openFinancePage);
-    $('#backToDashboardButton').addEventListener('click', showDashboardPage);
-    $('#financeRangeForm').addEventListener('submit', event => { event.preventDefault(); loadFinanceReport(); });
-    $('#paymentForm').addEventListener('submit', savePayment);
-    $('#expenseForm').addEventListener('submit', saveExpense);
+    setupWorkspace();
     $('#scheduleStartDate').value = localToday();
-    $('#scheduleStartDate').addEventListener('change', loadSchedule);
-    const scheduleDays = $('#scheduleDays');
+    $('#scheduleStartDate').addEventListener('change',()=>{
+      if (!$('#scheduleStartDate').value) $('#scheduleStartDate').value=localToday();
+      state.selectedDay=$('#scheduleStartDate').value;
+      loadSchedule();
+    });
+    const scheduleDays = $('.schedule-panel');
     attachScheduleLongPress(scheduleDays);
     scheduleDays.addEventListener('click', event => {
+      const dateButton=event.target.closest('[data-day]');
+      if (dateButton) {
+        state.selectedDay=dateButton.dataset.day;
+        renderSchedule();
+        $('[data-day="'+state.selectedDay+'"]').focus({preventScroll:true});
+        return;
+      }
       const childButton = event.target.closest('[data-schedule-client]');
       if (childButton) {
         if (childButton.dataset.longPressHandled === 'true') {
@@ -89,6 +106,7 @@
       }
       enterApp(result.user);
       renderDashboard(result, start);
+      displayView();
     } catch (error) {
       showLogin();
       const errorBox = $('#loginError');
@@ -102,6 +120,8 @@
     document.body.classList.remove('auth-locked');
     $('#authScreen').classList.add('hidden');
     $('#currentUserName').textContent = user.name;
+    $('#currentRole').textContent = user.role;
+    $('#avatar').textContent = initials(user.name);
     $('#manageUsersButton').classList.toggle('hidden', user.role !== 'Admin');
   }
 
@@ -124,6 +144,13 @@
     state.programmes = [];
     state.filtered = [];
     $('#studentsList').replaceChildren();
+    state.report=null;
+    state.matches=[];
+    state.revision=(state.revision||0)+1;
+    $('#transactionList').replaceChildren();
+    $('#breakdown').replaceChildren();
+    $('#dailyList').replaceChildren();
+    $('#reportContent').classList.add('hidden');
     state.paymentClients = [];
     state.schedule = [];
     closeModal();
@@ -223,73 +250,305 @@
     }
   }
 
-  async function openFinancePage() {
-    $('#dashboardPage').classList.add('hidden');
-    $('#financePage').classList.remove('hidden');
-    const today = localToday();
-    if (!$('#financeEndDate').value) $('#financeEndDate').value = today;
-    if (!$('#financeStartDate').value) $('#financeStartDate').value = today.slice(0, 8) + '01';
-    $('#paymentForm').elements.paymentDate.value = today;
-    $('#expenseForm').elements.expenseDate.value = today;
-    try {
-      const result = await server('getFinancePage', $('#financeStartDate').value, $('#financeEndDate').value);
-      accept(result); state.paymentClients = result.clients || [];
-      renderPaymentClients();
-      renderFinanceReport(result);
-    } catch (error) { showError(error, 'Unable to open finances.'); }
+  function setupWorkspace() {
+    window.addEventListener('hashchange', () => { if (state.user) displayView(); });
+    document.addEventListener('click', event => {
+      $$('.more-actions[open]').forEach(menu=>{ if (!menu.contains(event.target)) menu.open=false; });
+      if (!event.target.closest('#account summary')) $('#account').open=false;
+    });
+    $('#clearStudents').onclick=()=>{resetFilters(); loadClients();};
+    $$('.summary-card[href="#students"]').forEach(link=>link.onclick=()=>{
+      resetFilters();
+      $('#statusFilter').value=link.dataset.filter || 'All';
+      loadClients();
+    });
+    const todaySchedule=()=>{
+      state.selectedDay=localToday();
+      $('#scheduleStartDate').value=state.selectedDay;
+      loadSchedule();
+    };
+    $('#todayButton').onclick=todaySchedule;
+    $('#todayLink').onclick=todaySchedule;
+    $('#newExpense').onclick=()=>openTransaction('expense');
+    $('#newPayment').onclick=()=>openTransaction('payment');
+    $('#refreshFinance').onclick=()=>loadReport(state.report?.period || 'month');
+    $('#cancelRange').onclick=()=>$('#financeRangeForm').classList.add('hidden');
+    $('#financeRangeForm').onsubmit=event=>{
+      event.preventDefault();
+      const start=$('#financeStartDate').value, end=$('#financeEndDate').value;
+      if (start>end) return toast('Choose an end date on or after the start date.','error');
+      loadReport('custom',start,end);
+    };
+    const quickPeriod=$('#quickPeriod');
+    for (const b of $$('[data-period]')) {
+      if (b.dataset.period!=='custom') quickPeriod.add(new Option(b.textContent,b.dataset.period));
+    }
+    quickPeriod.value='month';
+    quickPeriod.onchange=()=>{
+      const period=quickPeriod.value;
+      quickPeriod.value=state.report?.period || 'month';
+      loadReport(period);
+    };
+    $('#programmeChip').onclick=()=>{state.ledgerProgramme=null;renderLedger();};
+    $$('[data-period]').forEach(button=>button.onclick=()=>{
+      if (button.dataset.period!=='custom') return loadReport(button.dataset.period);
+      const form=$('#financeRangeForm');
+      form.classList.toggle('hidden');
+      $('#financeStartDate').value=state.report?.start || localToday();
+      $('#financeEndDate').value=state.report?.end || localToday();
+      if (!form.classList.contains('hidden')) $('#financeStartDate').focus();
+    });
+    $$('[data-kind]').forEach(button=>button.onclick=()=>{
+      state.kind=button.dataset.kind;
+      if (state.kind!=='payment') state.ledgerProgramme=null;
+      renderLedger();
+    });
+    $('#ledgerSearch').oninput=()=>renderLedger();
+    $('#moreTransactions').onclick=()=>renderLedger(state.visibleRows+25);
+    $('#exportFinance').onclick=exportReport;
+    $('#transactionList').onclick=event=>{
+      const row=event.target.closest('[data-entry]');
+      if (row) transactionDetails(state.matches[Number(row.dataset.entry)]);
+      if (event.target.closest('[data-reset]')) { clearLedgerFilters(); renderLedger(); }
+    };
+    $('#breakdown').onclick=event=>{
+      const button=event.target.closest('[data-prog]');
+      if (!button) return;
+      state.kind='payment';
+      state.ledgerProgramme=button.dataset.prog;
+      $('#ledgerSearch').value='';
+      renderLedger();
+      $('.ledger').scrollIntoView({block:'start'});
+    };
+  }
+
+  function displayView() {
+    const view=location.hash.slice(1);
+    state.view=['students','attendance','finances'].includes(view)?view:'overview';
+    const finance=state.view==='finances';
+    $$('[data-view]').forEach(link=>{
+      if (link.dataset.view===state.view) link.setAttribute('aria-current','page');
+      else link.removeAttribute('aria-current');
+    });
+    closeModal();
+    $('#dashboardPage').classList.toggle('hidden',finance);
+    $('#financePage').classList.toggle('hidden',!finance);
+    $('.summary-grid').classList.toggle('hidden',state.view!=='overview');
+    $('.schedule-panel').classList.toggle('hidden',state.view==='students');
+    $('#directory').classList.toggle('hidden',state.view==='attendance');
+    const label={overview:'Studio overview',students:'Students',attendance:'Attendance',finances:'Finances'}[state.view];
+    $('#pageTitle').textContent=label;
+    document.title=label+' · Strokes Art Studio';
+    $('#dashboardDate').textContent=new Intl.DateTimeFormat('en-GB',{weekday:'long',year:'numeric',month:'long',day:'numeric',timeZone:'Asia/Karachi'}).format(new Date());
+    if (finance) loadReport(state.report?.period || 'month');
+    else { renderSchedule(); loadClients(); }
+    window.scrollTo(0,0);
   }
 
   function showDashboardPage() {
-    $('#financePage').classList.add('hidden');
-    $('#dashboardPage').classList.remove('hidden');
+    if (location.hash!=='#students') history.pushState(null,'','#students');
+    displayView();
   }
 
-  function renderPaymentClients() {
-    const select = $('#paymentClientId');
-    const current = select.value;
-    select.innerHTML = '<option value="">Select an enrolment</option>' + state.paymentClients.map(client =>
-      `<option value="${escapeAttr(client.clientId)}">${escapeHtml(client.childName)} · ${escapeHtml(client.programmeName || "Unassigned")} · ${escapeHtml(client.clientId)} · ${escapeHtml(client.parentName)}</option>`
-    ).join('');
-    select.value = current;
+  function rangeFor(period) {
+    const today=localToday(), [y,m]=today.split('-').map(Number);
+    if (period==='today') return [today,today];
+    if (period==='year') return [y+'-01-01',today];
+    if (period==='last') return [formatLocalDate(new Date(y,m-2,1)),formatLocalDate(new Date(y,m-1,0))];
+    if (period==='custom' && state.report) return [state.report.start,state.report.end];
+    return [today.slice(0,8)+'01',today];
   }
 
-  async function loadFinanceReport() {
-    const form = $('#financeRangeForm');
-    if (!form.reportValidity()) return;
+  function reportDate(value) {
+    return new Date(value+'T00:00:00Z').toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'});
+  }
+
+  function clearLedgerFilters() {
+    state.kind='all';
+    state.ledgerProgramme=null;
+    $('#ledgerSearch').value='';
+  }
+
+  async function loadReport(period, from, to) {
+    const [start,end]=from?[from,to]:rangeFor(period);
+    const revision=state.revision=(state.revision||0)+1;
+    const errorBox=$('#financeError');
+    errorBox.classList.add('hidden');
     try {
-      const result = await server('getFinanceReport', $('#financeStartDate').value, $('#financeEndDate').value);
-      accept(result); renderFinanceReport(result);
-    } catch (error) { showError(error, 'Unable to load finance report.'); }
+      const report=accept(await server('getFinancePage',start,end));
+      if (revision!==state.revision || !state.user) return;
+      if (state.report?.start!==start || state.report?.end!==end) clearLedgerFilters();
+      state.paymentClients=report.clients;
+      const rows=[
+        ...report.payments.map(p=>({...p,kind:'payment',date:p.paymentDate,title:p.childName,programme:p.programmeName || 'Unassigned'})),
+        ...report.expenses.map(e=>({...e,kind:'expense',date:e.expenseDate,title:e.description,programme:''}))
+      ].sort((a,b)=>b.date.localeCompare(a.date)||String(b.createdAt).localeCompare(a.createdAt));
+      state.report={period,start,end,rows};
+      $('#financeRangeForm').classList.add('hidden');
+      $('#reportContent').classList.remove('hidden');
+      $('#quickPeriod').value=period;
+      $('#reportCaption').textContent=reportDate(start)+(start===end?'':' – '+reportDate(end))+' · PKR';
+      $$('[data-period]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.period===period)));
+      const {income,outgoing,profit}=report.summary;
+      $('#financeIncome').textContent=formatMoney(income);
+      $('#financeOutgoing').textContent=formatMoney(outgoing);
+      $('#financeProfit').textContent=formatMoney(profit);
+      $('#profitLabel').textContent=profit<0?'Net loss':'Net profit';
+      const count=(n,noun)=>n+' '+noun+(n===1?'':'s');
+      $('#paymentCount').textContent=count(report.payments.length,'payment');
+      $('#expenseCount').textContent=count(report.expenses.length,'expense');
+      const totals=new Map();
+      for (const p of rows.filter(x=>x.kind==='payment')) {
+        totals.set(p.programme,(totals.get(p.programme)||0)+Math.round(p.amount*100));
+      }
+      const ranked=[...totals].sort((a,b)=>b[1]-a[1]);
+      $('#programmeBreakdown').classList.toggle('hidden',!ranked.length);
+      $('#breakdown').innerHTML=ranked.map(([name,amount])=>`<button data-prog="${escapeAttr(name)}" title="Find payments for this programme"><span>${escapeHtml(name)}</span>
+        <progress aria-hidden="true" value="${Math.max(0,amount)}" max="${Math.max(1,ranked[0][1])}"></progress>
+        <strong>${formatMoney(amount/100)}</strong></button>`).join('');
+      renderLedger();
+    } catch (error) {
+      if (revision!==state.revision) return;
+      errorBox.textContent=(error.message || 'Unable to load the report.')+(state.report?' Showing the last successful report.':' Use Refresh to try again.');
+      errorBox.classList.remove('hidden');
+    }
   }
 
-  function renderFinanceReport(report) {
-    const summary = report.summary || {};
-    $('#financeIncome').textContent = formatMoney(summary.income);
-    $('#financeOutgoing').textContent = formatMoney(summary.outgoing);
-    $('#financeProfit').textContent = formatMoney(summary.profit);
-    const payments = report.payments || [];
-    const expenses = report.expenses || [];
-    $('#paymentsTableBody').innerHTML = payments.length ? payments.map(item => `<tr><td>${prettyDate(item.paymentDate)}</td><td>${escapeHtml(item.parentName)}<br><small>${escapeHtml(item.childName)} · ${escapeHtml(item.programmeName || "Unassigned")} · ${escapeHtml(item.clientId)}</small></td><td>${formatMoney(item.amount)}</td><td>${escapeHtml(item.notes || '—')}</td></tr>`).join('') : '<tr><td colspan="4" class="meta">No payments in this date range.</td></tr>';
-    $('#expensesTableBody').innerHTML = expenses.length ? expenses.map(item => `<tr><td>${prettyDate(item.expenseDate)}</td><td>${escapeHtml(item.description)}</td><td>${formatMoney(item.amount)}</td><td>${escapeHtml(item.notes || '—')}</td></tr>`).join('') : '<tr><td colspan="4" class="meta">No expenses in this date range.</td></tr>';
+  function renderLedger(limit=25) {
+    if (!state.report) return;
+    const query=$('#ledgerSearch').value.trim().toLowerCase();
+    const kind=state.kind || 'all';
+    $$('[data-kind]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.kind===kind)));
+    const programme=state.ledgerProgramme;
+    const chip=$('#programmeChip');
+    chip.classList.toggle('hidden',!programme);
+    chip.textContent=programme+' ×';
+    chip.setAttribute('aria-label','Remove programme filter for '+programme);
+    const rows=state.matches=state.report.rows.filter(r=>(kind==='all' || kind===r.kind) &&
+      (!programme || r.programme===programme) &&
+      (!query || [r.title,r.parentName,r.programme,r.clientId,r.notes,r.date,r.amount]
+        .some(v=>String(v??'').toLowerCase().includes(query))));
+    state.visibleRows=limit;
+    const showing=rows.slice(0,limit);
+    const filtered=!!query || kind!=='all';
+    const heading=filtered?'No matching transactions':'No transactions for these dates';
+    $('#transactionList').innerHTML=rows.length?`<div class="ledger-row ledger-head" aria-hidden="true">
+        <span>Date</span><span>Type</span><span>Student or expense</span><span>Note</span><span>Amount (PKR)</span></div>`+
+      showing.map((r,i)=>`<button type="button" class="ledger-row" data-entry="${i}">
+        <time datetime="${r.date}">${reportDate(r.date)}</time>
+        <span class="entry-type ${r.kind}">${r.kind==='payment'?'Payment':'Expense'}</span>
+        <span class="entry-name"><strong>${escapeHtml(r.title)}</strong>${r.programme?`<small>${escapeHtml(r.programme)}</small>`:''}</span>
+        <span class="entry-note">${escapeHtml(r.notes||'—')}</span>
+        <strong class="amount ${r.kind}">${signedAmount(r)}</strong></button>`).join(''):
+      `<div class="empty-state"><h3>${heading}</h3><p>${filtered?'Try another name, programme or note.':'Add a payment or expense, or select another period.'}</p>
+        ${filtered?'<button class="button ghost" data-reset>Clear filters</button>':''}</div>`;
+    $('#ledgerCount').textContent=`Showing ${showing.length} of ${rows.length} transactions`;
+    $('#moreTransactions').classList.toggle('hidden',rows.length<=limit);
+    $('#exportFinance').disabled=!rows.length;
+    $('#exportFinance').title='Export all matching transactions for this period';
   }
 
-  async function savePayment(event) {
-    event.preventDefault(); const form = event.currentTarget;
-    if (!form.reportValidity()) return;
-    try {
-      const result = await server('addPayment', Object.fromEntries(new FormData(form).entries()));
-      accept(result); toast(result.message, 'success'); form.reset(); form.elements.paymentDate.value = localToday(); await Promise.all([loadFinanceReport(), refreshAll()]);
-    } catch (error) { showError(error, 'Unable to save payment.'); }
+  function signedAmount(r) {
+    const value=r.kind==='payment'?r.amount:-r.amount;
+    return (value<0?'−':'+')+formatMoney(Math.abs(value));
   }
 
-  async function saveExpense(event) {
-    event.preventDefault(); const form = event.currentTarget;
-    if (!form.reportValidity()) return;
-    try {
-      const result = await server('addExpense', Object.fromEntries(new FormData(form).entries()));
-      accept(result); toast(result.message, 'success'); form.reset(); form.elements.expenseDate.value = localToday(); await loadFinanceReport();
-    } catch (error) { showError(error, 'Unable to save expense.'); }
+  function transactionDetails(r) {
+    const el=document.createElement('div');
+    el.innerHTML=`<div class="modal-header"><p class="eyebrow">${r.kind==='payment'?'Payment':'Expense'}</p>
+      <h2 id="modalTitle">${escapeHtml(r.title)}</h2></div>
+      <div class="details-grid">${detail('Date',reportDate(r.date))}${detail('Amount (PKR)',signedAmount(r))}
+      ${r.kind==='payment'?detail('Parent',r.parentName)+detail('Programme',r.programme)+detail('Plan ID',r.clientId):''}
+      ${detail('Note',r.notes||'—')}</div>
+      <div class="modal-actions"><button class="button primary">Done</button></div>`;
+    $('button',el).onclick=closeModal;
+    openModal(el);
   }
+
+  function exportReport() {
+    const cell=value=>{
+      let str=String(value??'');
+      if (typeof value!=='number' && /^[\s]*[=+@-]/.test(str)) str="'"+str;
+      return '"'+str.replaceAll('"','""')+'"';
+    };
+    const entries=state.matches.map(r=>[r.date,r.kind,r.title,r.programme,r.parentName,r.clientId,
+      r.kind==='payment'?r.amount:-r.amount,r.notes]);
+    const rows=[['Date','Type','Student or expense','Programme','Parent','Plan ID','Amount (PKR)','Note'],...entries];
+    const url=URL.createObjectURL(new Blob(['\uFEFF'+rows.map(row=>row.map(cell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));
+    const link=document.createElement('a');
+    link.href=url;
+    link.download=`Strokes-${state.report.start}-${state.report.end}.csv`;
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),10000);
+  }
+
+  function openTransaction(kind,selected) {
+    const payment=kind==='payment';
+    const name=payment?'payment':'expense';
+    openModal($('#transactionTemplate').content.cloneNode(true));
+    const form=$('#transactionForm');
+    $('[data-for="'+(payment?'expense':'payment')+'"]',form).remove();
+    $('#modalTitle').textContent='Add '+name;
+    $('#dateLabel').textContent=payment?'Payment date':'Expense date';
+    const save=$('[data-save]',form);
+    save.textContent='Save '+name;
+    form.elements.date.value=localToday();
+    $('[data-close]',form).onclick=closeModal;
+    if (payment) {
+      const plans=selected?[selected]:state.paymentClients;
+      const search=$('#findPlan');
+      const select=$('#paymentClientId');
+      const info=$('#planInfo');
+      const describe=()=>{
+        const current=plans.find(p=>p.clientId===select.value);
+        if (current) info.textContent=[current.childName,current.programmeName || 'Unassigned',current.parentName,current.clientId].filter(Boolean).join(' · ');
+      };
+      const updateOptions=()=>{
+        const q=search.value.trim().toLowerCase();
+        const matches=plans.filter(p=>[p.childName,p.programmeName||'Unassigned',p.parentName,p.clientId].some(v=>String(v??'').toLowerCase().includes(q)));
+        select.replaceChildren(new Option('Choose an enrolment',''),...matches.map(p=>new Option([p.childName,p.programmeName||'Unassigned',p.clientId,p.parentName].filter(Boolean).join(' · '),p.clientId)));
+        info.textContent=!plans.length?'Enrol a student in a programme before taking a payment.':matches.length?matches.length+' matching enrolment'+(matches.length===1?'':'s'):'No matches. Try a different name or plan ID.';
+        if (matches.length===1) select.value=matches[0].clientId;
+        save.disabled=!matches.length;
+        describe();
+      };
+      search.oninput=updateOptions;
+      select.onchange=()=>{info.textContent='';describe();};
+      if (selected) search.parentElement.remove();
+      updateOptions();
+    }
+    (payment ? selected?form.elements.amount:$('#findPlan') : form.elements.description).focus();
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      if (state.busy || save.disabled) return;
+      const payload=Object.fromEntries(new FormData(form));
+      const day=payload.date;
+      payload[payment?'paymentDate':'expenseDate']=day;
+      const errorBox=$('#saveError');
+      if (!payment && !payload.description.trim()) {form.elements.description.focus(); return;}
+      save.disabled=true;
+      try {
+        accept(await server(payment?'addPayment':'addExpense',payload));
+      } catch (error) {
+        errorBox.textContent=error.message||'Could not save the transaction.';
+        errorBox.classList.remove('hidden');
+        save.disabled=false;
+        return;
+      }
+      closeModal();
+      const tasks=[];
+      if (state.view==='finances') {
+        clearLedgerFilters();
+        const r=state.report;
+        const outside=!r || day<r.start || day>r.end;
+        tasks.push(outside?loadReport('custom',day,day):loadReport(r.period,r.start,r.end));
+        toast((payment?'Payment':'Expense')+' saved'+(outside?' · Showing '+reportDate(day):''),'success');
+      } else toast('Payment saved','success');
+      if (payment) tasks.push(refreshAll());
+      await Promise.all(tasks);
+    };
+  }
+
 
   function loadClients() {
     const query = $('#searchInput').value.trim().toLowerCase();
@@ -303,7 +562,7 @@
         .some(v => v.toLowerCase().includes(query)) || (digits && /^[+()\s\d-]+$/.test(query) && student.contactNumber.includes(digits));
       const plans = student.plans.filter(p =>
         (!programme || (p.programmeId || 'none') === programme) &&
-        (status === 'All' || status === p.status) &&
+        (status === 'All' || status === p.status || (status==='Low' && p.status==='Active' && p.sessionsRemaining<=2)) &&
         (matches || (p.clientId+' '+p.programmeName).toLowerCase().includes(query)));
       if (plans.length || (!student.plans.length && matches && !programme && ['All','Not enrolled'].includes(status))) {
         state.filtered.push({...student, plans, remaining: Math.min(...plans.map(p=>p.sessionsRemaining))});
@@ -312,15 +571,15 @@
     const byName = (a,b) => a.childName.localeCompare(b.childName);
     if (sort === 'childName') state.filtered.sort(byName);
     if (sort === 'remaining') state.filtered.sort((a,b)=>a.remaining-b.remaining || byName(a,b));
-    state.limit = 25;
+    state.limit = state.view==='overview'?5:25;
     renderClients();
   }
 
   function renderClients() {
     const visible = state.filtered.slice(0,state.limit);
     $('#studentsList').innerHTML = visible.map(s=>`<article class="student-row" data-student="${escapeAttr(s.studentId)}">
-      <div class="student-info"><div><h3>${escapeHtml(s.childName)} <small>Age ${escapeHtml(s.childAge)}</small></h3>
-      <span>${escapeHtml(s.parentName)} · ${escapeHtml(s.contactNumber)}</span></div>
+      <div class="student-info"><div class="identity"><span class="initials">${escapeHtml(initials(s.childName))}</span><div><h3>${escapeHtml(s.childName)} <small>Age ${escapeHtml(s.childAge)}</small></h3>
+      <span>${escapeHtml(s.parentName)} · ${escapeHtml(s.contactNumber)}</span></div></div>
       <div class="actions"><button class="action-btn" data-action="profile">Edit profile</button>
       <button class="action-btn whatsapp" data-action="whatsapp" data-phone="${escapeAttr(s.contactNumber)}">WhatsApp</button>
       <button class="action-btn enrol" data-action="enrol">+ Enrol</button></div></div>
@@ -342,7 +601,9 @@
       !p.programmeId ? button('assign','Assign programme','enrol') : '',
       button('view','View'), button('edit','Edit plan'),
       p.status==='Active' && p.sessionsRemaining ? button('attendance','Attendance','attend') : '',
-      button('extend','Extend'),button('status',p.status==='Inactive'?'Activate':'Deactivate')
+      button('pay','Add payment','pay'),
+      `<details class="more-actions"><summary aria-label="More plan actions" title="More plan actions">•••</summary>
+        <div>${button('extend','Extend')}${button('status',p.status==='Inactive'?'Activate':'Deactivate')}</div></details>`
     ].join('');
   }
 
@@ -351,7 +612,9 @@
     if (!button) return;
     const student = state.students.get(button.closest('[data-student]').dataset.student);
     const client = student.plans.find(item=>item.clientId===button.dataset.id);
+    if (button.closest('details')) button.closest('details').open=false;
     switch (button.dataset.action) {
+      case 'pay': return openTransaction('payment',{...client,parentName:student.parentName});
       case 'profile': return openClientForm(student);
       case 'enrol': return planForm(student);
       case 'assign': return planForm(student,client,true);
@@ -379,16 +642,32 @@
     } catch (error) { showError(error, 'Unable to load the session schedule.'); }
   }
 
+  function initials(name) {
+    return String(name || 'S').trim().split(/\s+/).slice(0,2).map(n=>n[0]).join('').toUpperCase();
+  }
+
   function renderSchedule() {
-    const root = $('#scheduleDays');
-    root.replaceChildren();
-    state.schedule.forEach(day => {
-      const card = document.createElement('article');
-      card.className = 'schedule-day' + (day.date === localToday() ? ' today' : '');
-      const participants = day.clients || [];
-      card.innerHTML = `<header><h3>${escapeHtml(prettyScheduleDate(day.date))}</h3><div class="schedule-day-actions"><button class="day-attendance-button" type="button" data-day-attendance="${escapeAttr(day.date)}" title="Mark attendance for ${escapeAttr(prettyScheduleDate(day.date))}" ${day.count ? '' : 'disabled'}>✓</button><span class="schedule-count">${day.count}</span></div></header>${participants.length ? `<div class="schedule-client-list">${participants.map(client => `<div class="schedule-client ${genderClass(client.gender)}"><button type="button" data-schedule-client="${escapeAttr(client.clientId)}" data-phone="${escapeAttr(client.contactNumber)}" title="Tap to edit ${escapeAttr(client.childName)}. Hold for WhatsApp."><span class="gender-icon" title="${escapeAttr(client.gender || 'Gender not specified')}" aria-label="${escapeAttr(client.gender || 'Gender not specified')}">${genderIcon(client.gender)}</span><span><strong>${escapeHtml(client.childName)}</strong><small>${escapeHtml(client.programmeName || "Unassigned")} · ${escapeHtml(client.parentName)}</small></span></button></div>`).join('')}</div>` : '<p class="schedule-empty">No enrollment</p>'}`;
-      root.appendChild(card);
-    });
+    const days=state.schedule;
+    const today=localToday();
+    const selected=days.find(d=>d.date===state.selectedDay) || days[0];
+    if (!selected) return;
+    state.selectedDay=selected.date;
+    $('#scheduleDays').innerHTML=days.map(day=>{
+      const date=new Date(day.date+'T12:00:00Z');
+      const weekday=date.toLocaleDateString('en-GB',{weekday:'short',timeZone:'UTC'});
+      const label=day.date===today?'Today':weekday;
+      return `<button class="day" data-day="${day.date}" aria-label="${reportDate(day.date)}, ${day.count} scheduled" aria-pressed="${day===selected}">
+        <span>${label}</span><strong>${Number(day.date.slice(-2))}</strong><small>${day.count}<span> scheduled</span></small></button>`;
+    }).join('');
+    const participants=selected.clients;
+    const marked=participants.filter(p=>p.attendanceStatus!=='Pending').length;
+    $('#dailyList').innerHTML=`<div class="daily-head"><div><h3>${prettyScheduleDate(selected.date)}</h3>
+      <span>${participants.length?marked+' of '+participants.length+' marked':'No sessions scheduled'}</span></div>
+      ${participants.length?`<button class="button primary" data-day-attendance="${selected.date}">${marked?'Review attendance':'Mark attendance'}</button>`:''}</div>
+      <div class="participants">${participants.map(c=>`<button class="participant" data-schedule-client="${escapeAttr(c.clientId)}" data-phone="${escapeAttr(c.contactNumber)}" title="Edit plan · Hold for WhatsApp">
+        <span class="initials">${escapeHtml(initials(c.childName))}</span>
+        <span><strong>${escapeHtml(c.childName)}</strong><small>${escapeHtml(c.programmeName||'Unassigned')} · ${escapeHtml(c.parentName)}</small></span>
+        ${statusBadge(c.attendanceStatus)}</button>`).join('')}</div>`;
   }
 
   async function openScheduledClient(clientId) {
@@ -879,8 +1158,21 @@
     openModal(content); $('[data-close]', content).addEventListener('click', closeModal); $('[data-confirm]', content).addEventListener('click', onConfirm);
   }
 
-  function openModal(content) { $('#modalContent').replaceChildren(content); $('.modal').scrollTop=0; $('#modalBackdrop').classList.remove('hidden'); document.body.style.overflow = 'hidden'; }
-  function closeModal() { $('#modalBackdrop').classList.add('hidden'); $('#modalContent').replaceChildren(); document.body.style.overflow = ''; }
+  function openModal(content) {
+    if ($('#modalBackdrop').classList.contains('hidden')) state.restoreFocus=document.activeElement;
+    $('#modalContent').replaceChildren(content);
+    $('.modal').scrollTop=0;
+    $('#modalBackdrop').classList.remove('hidden');
+    document.body.style.overflow='hidden';
+    $('#modalClose').focus({preventScroll:true});
+  }
+  function closeModal() {
+    $('#modalBackdrop').classList.add('hidden');
+    $('#modalContent').replaceChildren();
+    document.body.style.overflow='';
+    if (state.restoreFocus?.isConnected) state.restoreFocus.focus({preventScroll:true});
+    state.restoreFocus=null;
+  }
   function setLoading(active) { state.busy += active ? 1 : -1; state.busy = Math.max(0, state.busy); $('#loading').classList.toggle('hidden', state.busy === 0); }
   function accept(result) { if (!result || result.success !== true) { const message = result && result.message ? result.message : 'Something went wrong.'; if (/session has expired|no longer has access/i.test(message)) forceSignOut(); throw new Error(message); } return result; }
   function showError(error, fallback) { toast(error && error.message ? error.message : fallback, 'error'); }
@@ -893,24 +1185,14 @@
       .formatToParts(new Date()).reduce((all, part) => (all[part.type] = part.value, all), {});
     return `${parts.year}-${parts.month}-${parts.day}`;
   }
-  function genderIcon(gender) {
-    if (gender === 'Male') return '👦';
-    if (gender === 'Female') return '👧';
-    return '🧒';
-  }
 
-  function genderClass(gender) {
-    if (gender === 'Male') return 'gender-male';
-    if (gender === 'Female') return 'gender-female';
-    return 'gender-neutral';
-  }
   function prettyScheduleDate(value) {
     const [year, month, day] = String(value).split('-').map(Number);
     const date = new Date(year, month - 1, day);
     return date.toLocaleDateString('en-PK', { weekday: 'short', day: 'numeric', month: 'short' });
   }
   function prettyDate(value) { if (!value) return '—'; const [y,m,d] = String(value).slice(0,10).split('-'); return `${d}/${m}/${y}`; }
-  function formatMoney(value) { return Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+  function formatMoney(value) { return Number(value || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
   function prettyDateTime(value) { if (!value) return '—'; const date = new Date(value); return Number.isNaN(date.getTime()) ? prettyDate(value) : date.toLocaleString(); }
   function escapeHtml(value) { return String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[char])); }
   function escapeAttr(value) { return escapeHtml(value).replace(/`/g, '&#096;'); }

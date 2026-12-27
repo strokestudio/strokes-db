@@ -14,7 +14,7 @@
 
   <section id="authScreen" class="auth-screen">
     <div class="login-card">
-      <div class="brand-mark" aria-hidden="true">🎨</div>
+      <svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true"><path fill="#724cc7" d="M6 19C11 5 27-2 39 8c13 11-1 18-7 19-7 1 1 11-7 15C10 47 1 33 6 19Z"/><circle cx="32" cy="14" r="4.7" fill="#f8be53"/><circle cx="20" cy="15" r="4.6" fill="#fc9eaf"/><circle cx="14.5" cy="26" r="4" fill="#89dec6"/><circle cx="21" cy="34" r="3.7" fill="white"/></svg>
       <p class="eyebrow">Secure studio access</p>
       <h1>Strokes Art Studio</h1>
       <p class="login-copy">Use your approved ChatGPT account. If you use Google to sign in to ChatGPT, choose Continue with Google on the next screen.</p>
@@ -24,65 +24,122 @@
   </section>
 
   <header class="app-header">
-    <div class="brand-mark" aria-hidden="true">🎨</div>
-    <div><p class="eyebrow">Student management</p><h1>Strokes Art Studio</h1></div>
-    <div class="header-actions">
-      <div class="signed-in-user">
-        <small>Signed in as</small>
-        <strong id="currentUserName"></strong>
+    <div class="topbar">
+      <a class="brand" href="#overview"><svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true"><path fill="#724cc7" d="M6 19C11 5 27-2 39 8c13 11-1 18-7 19-7 1 1 11-7 15C10 47 1 33 6 19Z"/><circle cx="32" cy="14" r="4.7" fill="#f8be53"/><circle cx="20" cy="15" r="4.6" fill="#fc9eaf"/><circle cx="14.5" cy="26" r="4" fill="#89dec6"/><circle cx="21" cy="34" r="3.7" fill="white"/></svg><span>Strokes<small>Art Studio</small></span></a>
+      <nav class="navigation" aria-label="Main">
+        <a href="#overview" data-view="overview"><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M3 10 12 3l9 7v10H3z M9 20v-7h6v7"/></svg>Overview</a>
+        <a href="#students" data-view="students"><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M16 21v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2 M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 4a4 4 0 0 1 0 7m1 4c3 0 4 2 4 5"/></svg>Students</a>
+        <a href="#attendance" data-view="attendance"><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M4 5h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1M7 3v4m10-4v4M3 10h18M8 15l3 3 5-5"/></svg>Attendance</a>
+        <a href="#finances" data-view="finances" id="financeButton"><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M21 9V8a1 1 0 0 0-1-1H5a2 2 0 0 1 0-4h12v4M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-2M21 11h-5a2.5 2.5 0 0 0 0 5h5z"/></svg>Finances</a>
+      </nav>
+      <div class="header-actions">
+        <button id="programmesButton" class="button ghost"><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M12 6C9 4 6 4 2 4v15c4 0 7 0 10 2 3-2 6-2 10-2V4c-4 0-7 0-10 2v15"/></svg>Programmes</button>
+        <details id="account">
+          <summary aria-label="Studio account" title="Studio account"><span id="avatar"></span></summary>
+          <div class="account-menu"><strong id="currentUserName"></strong><small id="currentRole"></small>
+            <button id="manageUsersButton" class="hidden">Manage users</button>
+            <button id="logoutButton">Sign out</button>
+          </div>
+        </details>
       </div>
-      <button class="button ghost" id="programmesButton">Programmes</button>
-      <button class="button ghost" id="manageUsersButton">Users</button>
-      <button class="button ghost" id="financeButton">Finances</button>
-      <button class="button ghost" id="logoutButton">Sign Out</button>
-      <button class="button primary header-add" data-action="add">+ Add student</button>
     </div>
   </header>
-
   <main id="dashboardPage">
+    <div class="page-title">
+      <div><h1 id="pageTitle">Studio overview</h1><p id="dashboardDate"></p></div>
+      <button class="button primary header-add" data-action="add"><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M12 5v14M5 12h14"/></svg>Add student</button>
+    </div>
     <section class="summary-grid" aria-label="Dashboard summary">
-      <article class="summary-card purple"><span>👨‍👩‍👧</span><div><strong id="totalClients">—</strong><p>Students</p></div></article>
-      <article class="summary-card teal"><span>✨</span><div><strong id="activeClients">—</strong><p>Active enrolments</p></div></article>
-      <article class="summary-card coral"><span>✓</span><div><strong id="sessionsToday">—</strong><p>Scheduled today</p></div></article>
-      <article class="summary-card yellow"><span>⚠</span><div><strong id="lowSessions">—</strong><p>Low sessions (≤ 2)</p></div></article>
+      <a class="summary-card purple" href="#students"><span><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M16 21v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2 M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 4a4 4 0 0 1 0 7m1 4c3 0 4 2 4 5"/></svg></span><div><p>Students</p><strong id="totalClients">—</strong></div></a>
+      <a class="summary-card teal" href="#students" data-filter="Active"><span><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M12 6C9 4 6 4 2 4v15c4 0 7 0 10 2 3-2 6-2 10-2V4c-4 0-7 0-10 2v15"/></svg></span><div><p>Active enrolments</p><strong id="activeClients">—</strong></div></a>
+      <a class="summary-card coral" href="#attendance" id="todayLink"><span><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M4 5h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1M7 3v4m10-4v4M3 10h18M8 15l3 3 5-5"/></svg></span><div><p>Scheduled today</p><strong id="sessionsToday">—</strong></div></a>
+      <a class="summary-card yellow" href="#students" data-filter="Low"><span><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2"/></svg></span><div><p>2 or fewer sessions left</p><strong id="lowSessions">—</strong></div></a>
     </section>
-
     <section class="panel schedule-panel">
       <div class="panel-heading">
-        <div><p class="eyebrow">Attendance</p><h2>Session Schedule</h2></div>
-        <label class="schedule-start">Show from <input id="scheduleStartDate" type="date"></label>
+        <h2>Session schedule</h2>
+        <div class="actions"><button id="todayButton" class="button ghost">Today</button>
+        <label class="schedule-start">From <input id="scheduleStartDate" type="date" required></label></div>
       </div>
       <div id="scheduleDays" class="schedule-days"></div>
+      <div id="dailyList"></div>
     </section>
-
-    <section class="panel">
-      <div class="panel-heading"><div><p class="eyebrow">Studio directory</p><h2>Students</h2></div><button class="button ghost" id="refreshButton">↻ Refresh</button></div>
+    <section class="panel" id="directory">
+      <div class="panel-heading"><h2>Student directory</h2><button class="button ghost" id="refreshButton"><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M20 11a8 8 0 1 0-2 7M20 4v7h-7"/></svg>Refresh</button></div>
       <div class="toolbar">
-        <label class="search-field"><span class="sr-only">Search students</span><span>⌕</span><input id="searchInput" type="search" placeholder="Search name, phone or plan ID…" autocomplete="off"></label>
+        <label class="search-field"><span class="sr-only">Search students</span><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6"/></svg><input id="searchInput" type="search" placeholder="Name, phone or plan ID…" autocomplete="off"></label>
         <label><span class="sr-only">Filter by programme</span><select id="programmeFilter"></select></label>
-        <label><span class="sr-only">Filter status</span><select id="statusFilter"><option value="All">All statuses</option><option>Not enrolled</option><option>Active</option><option>Completed</option><option>Inactive</option></select></label>
+        <label><span class="sr-only">Filter status</span><select id="statusFilter"><option value="All">All statuses</option><option value="Low">2 or fewer left</option><option>Not enrolled</option><option>Active</option><option>Completed</option><option>Inactive</option></select></label>
         <label><span class="sr-only">Sort students</span><select id="sortSelect"><option value="newest">Newest registration</option><option value="childName">Child name</option><option value="remaining">Sessions remaining</option></select></label>
       </div>
 
       <div id="studentsList"></div>
       <div class="directory-footer"><span id="directoryCount" aria-live="polite"></span><button class="button ghost" id="moreStudents">Show more</button></div>
-      <div id="emptyState" class="empty-state hidden"><div>🖌️</div><h3>No students found</h3><p>Try another search or add your first studio family.</p></div>
+      <div id="emptyState" class="empty-state hidden"><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M16 21v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2 M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 4a4 4 0 0 1 0 7m1 4c3 0 4 2 4 5"/></svg><h3>No students found</h3><p>Try another search or add your first student.</p><button id="clearStudents" class="button ghost">Clear filters</button></div>
     </section>
   </main>
 
   <main id="financePage" class="hidden">
-    <section class="panel">
-      <div class="panel-heading"><div><p class="eyebrow">Studio finances</p><h2>Payments, Expenses &amp; Profit</h2></div><button class="button ghost" id="backToDashboardButton">Dashboard</button></div>
-      <form id="financeRangeForm" class="finance-range"><label>Start date<input id="financeStartDate" type="date" required></label><label>End date<input id="financeEndDate" type="date" required></label><button class="button primary" type="submit">View Report</button></form>
-      <div class="finance-summary"><article class="finance-card income"><small>Incoming payments</small><strong id="financeIncome">0.00</strong></article><article class="finance-card outgoing"><small>Outgoing expenses</small><strong id="financeOutgoing">0.00</strong></article><article class="finance-card profit"><small>Profit</small><strong id="financeProfit">0.00</strong></article></div>
-    </section>
-    <section class="finance-entry-grid">
-      <section class="panel"><div class="panel-heading"><div><p class="eyebrow">Incoming</p><h2>Add Payment</h2></div></div><form id="paymentForm" class="mini-form"><label>Student / programme<select name="clientId" id="paymentClientId" required><option value="">Select an enrolment</option></select></label><label>Payment date<input name="paymentDate" type="date" required></label><label>Amount<input name="amount" type="number" min="0.01" step="0.01" required></label><label>Note<textarea name="notes" rows="2" maxlength="1000" placeholder="Optional payment note"></textarea></label><button class="button primary" type="submit">Save Payment</button></form></section>
-      <section class="panel"><div class="panel-heading"><div><p class="eyebrow">Outgoing</p><h2>Add Expense</h2></div></div><form id="expenseForm" class="mini-form"><label>Expense date<input name="expenseDate" type="date" required></label><label>Description<input name="description" maxlength="200" required placeholder="e.g. Art supplies"></label><label>Amount<input name="amount" type="number" min="0.01" step="0.01" required></label><label>Note<textarea name="notes" rows="2" maxlength="1000" placeholder="Optional expense note"></textarea></label><button class="button primary" type="submit">Save Expense</button></form></section>
-    </section>
-    <section class="panel"><div class="panel-heading"><div><p class="eyebrow">Selected period</p><h2>Recorded Transactions</h2></div></div><div class="finance-tables"><div><h3>Payments</h3><div class="table-wrap"><table><thead><tr><th>Date</th><th>Student / programme</th><th>Amount</th><th>Note</th></tr></thead><tbody id="paymentsTableBody"></tbody></table></div></div><div><h3>Expenses</h3><div class="table-wrap"><table><thead><tr><th>Date</th><th>Description</th><th>Amount</th><th>Note</th></tr></thead><tbody id="expensesTableBody"></tbody></table></div></div></div></section>
+    <div class="page-title">
+      <div><h1>Finances</h1><p id="reportCaption" aria-live="polite"></p></div>
+      <div class="actions">
+        <button id="newExpense" class="button secondary"><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M12 5v14M5 12h14"/></svg>Add expense</button>
+        <button id="newPayment" class="button primary"><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M12 5v14M5 12h14"/></svg>Add payment</button>
+      </div>
+    </div>
+    <div class="period-row">
+      <div class="switches" id="periods" role="group" aria-label="Report period">
+        <select id="quickPeriod" aria-label="Report period"><option value="custom" disabled>Date range</option></select>
+        <button data-period="today">Today</button><button data-period="month">This month</button>
+        <button data-period="last">Last month</button><button data-period="year">This year</button>
+        <button data-period="custom"><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M4 5h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1M7 3v4m10-4v4M3 10h18M8 15l3 3 5-5"/></svg>Custom</button>
+      </div>
+      <button id="refreshFinance" class="button ghost"><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M20 11a8 8 0 1 0-2 7M20 4v7h-7"/></svg>Refresh</button>
+    </div>
+    <form id="financeRangeForm" class="hidden">
+      <label>From<input id="financeStartDate" type="date" required></label>
+      <label>To<input id="financeEndDate" type="date" required></label>
+      <button class="button primary">Apply dates</button>
+      <button id="cancelRange" class="button ghost" type="button">Cancel</button>
+    </form>
+    <p id="financeError" class="form-error hidden" role="alert"></p>
+    <div id="reportContent" class="hidden">
+      <section class="finance-summary" aria-label="Period totals">
+        <article class="finance-card income"><h2><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M2 5h20v14H2z M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0M5 12h.3M19 12h-.3"/></svg>Payments received</h2><strong id="financeIncome"></strong><small id="paymentCount"></small></article>
+        <article class="finance-card outgoing"><h2><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21zM9 8h6m-6 4h5"/></svg>Expenses</h2><strong id="financeOutgoing"></strong><small id="expenseCount"></small></article>
+        <article class="finance-card profit"><h2><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M21 9V8a1 1 0 0 0-1-1H5a2 2 0 0 1 0-4h12v4M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-2M21 11h-5a2.5 2.5 0 0 0 0 5h5z"/></svg><span id="profitLabel">Net profit</span></h2><strong id="financeProfit"></strong><small>Payments less expenses</small></article>
+      </section>
+      <details id="programmeBreakdown" class="panel"><summary><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M4 20V11h3v9zm7 0V4h3v16zm7 0v-6h3v6z"/></svg>Payments by programme</summary><div id="breakdown"></div></details>
+      <section class="panel ledger">
+        <div class="panel-heading"><h2>Transactions</h2>
+          <button id="exportFinance" class="button secondary"><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M4 15v5h16v-5M12 3v12m-4-4 4 4 4-4"/></svg>Export CSV</button>
+        </div>
+        <div class="ledger-toolbar">
+          <div class="switches" id="types" role="group" aria-label="Transaction type"><button data-kind="all">All</button><button data-kind="payment">Payments</button><button data-kind="expense">Expenses</button></div>
+          <label class="search-field"><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6"/></svg><input id="ledgerSearch" type="search" aria-label="Search transactions" placeholder="Search transactions…" autocomplete="off"></label>
+        </div>
+        <button id="programmeChip" class="button ghost hidden"></button>
+        <div id="transactionList"></div>
+        <div class="directory-footer"><span id="ledgerCount" aria-live="polite"></span><button id="moreTransactions" class="button ghost">Show more</button></div>
+      </section>
+    </div>
   </main>
-
+  <template id="transactionTemplate">
+    <div class="modal-header"><p class="eyebrow">Finances</p><h2 id="modalTitle"></h2></div>
+    <form id="transactionForm" class="form-grid">
+      <div class="full" data-for="payment">
+        <label>Find enrolment<input type="search" id="findPlan" placeholder="Student, parent, programme or plan ID" autocomplete="off"></label>
+        <label>Student and programme<select name="clientId" id="paymentClientId" required></select></label>
+        <p class="field-help" id="planInfo" aria-live="polite"></p>
+      </div>
+      <label class="full" data-for="expense">Description<input name="description" maxlength="200" placeholder="e.g. Art supplies" required></label>
+      <label>Amount (PKR)<input type="number" name="amount" min="0.01" max="100000000" step="0.01" inputmode="decimal" placeholder="0.00" required></label>
+      <label><span id="dateLabel"></span><input name="date" type="date" required></label>
+      <label class="full">Note (optional)<textarea name="notes" maxlength="1000" rows="2"></textarea></label>
+      <p id="saveError" class="form-error full hidden" role="alert"></p>
+      <div class="modal-actions full"><button type="button" class="button ghost" data-close>Cancel</button><button class="button primary" data-save></button></div>
+    </form>
+  </template>
   <div id="modalBackdrop" class="modal-backdrop hidden">
     <section class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
       <button class="icon-button modal-close" id="modalClose" aria-label="Close">×</button>
