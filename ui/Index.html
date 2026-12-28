@@ -55,6 +55,19 @@
       <a class="summary-card coral" href="#attendance" id="todayLink"><span><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M4 5h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1M7 3v4m10-4v4M3 10h18M8 15l3 3 5-5"/></svg></span><div><p>Scheduled today</p><strong id="sessionsToday">—</strong></div></a>
       <a class="summary-card yellow" href="#students" data-filter="Low"><span><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2"/></svg></span><div><p>2 or fewer sessions left</p><strong id="lowSessions">—</strong></div></a>
     </section>
+    <div id="attendanceTabs" class="switches hidden" role="group" aria-label="Attendance view">
+      <button data-att-view="daily">Daily</button><button data-att-view="student">By student</button><button data-att-view="reports">Reports</button>
+    </div>
+    <section id="byStudent" class="hidden">
+      <div class="panel" id="attPicker">
+        <div class="panel-heading"><h2>Find a student</h2><small id="attMatchCount"></small></div>
+        <input type="search" id="attSearch" aria-label="Find a student" placeholder="Name, parent, phone or programme…" autocomplete="off">
+        <div id="attMatches"></div>
+        <button id="attMore" class="button ghost hidden">Show more</button>
+      </div>
+      <div id="attStudent"></div>
+    </section>
+    <section id="attReports" class="hidden"></section>
     <section class="panel schedule-panel">
       <div class="panel-heading">
         <h2>Session schedule</h2>
@@ -105,17 +118,18 @@
     <p id="financeError" class="form-error hidden" role="alert"></p>
     <div id="reportContent" class="hidden">
       <section class="finance-summary" aria-label="Period totals">
-        <article class="finance-card income"><h2><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M2 5h20v14H2z M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0M5 12h.3M19 12h-.3"/></svg>Payments received</h2><strong id="financeIncome"></strong><small id="paymentCount"></small></article>
+        <article class="finance-card income"><h2><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M2 5h20v14H2z M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0M5 12h.3M19 12h-.3"/></svg>Net payments</h2><strong id="financeIncome"></strong><small id="paymentCount"></small></article>
         <article class="finance-card outgoing"><h2><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21zM9 8h6m-6 4h5"/></svg>Expenses</h2><strong id="financeOutgoing"></strong><small id="expenseCount"></small></article>
-        <article class="finance-card profit"><h2><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M21 9V8a1 1 0 0 0-1-1H5a2 2 0 0 1 0-4h12v4M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-2M21 11h-5a2.5 2.5 0 0 0 0 5h5z"/></svg><span id="profitLabel">Net profit</span></h2><strong id="financeProfit"></strong><small>Payments less expenses</small></article>
+        <article class="finance-card profit"><h2><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M21 9V8a1 1 0 0 0-1-1H5a2 2 0 0 1 0-4h12v4M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-2M21 11h-5a2.5 2.5 0 0 0 0 5h5z"/></svg><span id="profitLabel">Net profit</span></h2><strong id="financeProfit"></strong><small>Net payments less expenses</small></article>
       </section>
-      <details id="programmeBreakdown" class="panel"><summary><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M4 20V11h3v9zm7 0V4h3v16zm7 0v-6h3v6z"/></svg>Payments by programme</summary><div id="breakdown"></div></details>
+      <details id="programmeBreakdown" class="panel"><summary><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M4 20V11h3v9zm7 0V4h3v16zm7 0v-6h3v6z"/></svg>Net payments by programme</summary><div id="breakdown"></div></details>
       <section class="panel ledger">
         <div class="panel-heading"><h2>Transactions</h2>
           <button id="exportFinance" class="button secondary"><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M4 15v5h16v-5M12 3v12m-4-4 4 4 4-4"/></svg>Export CSV</button>
         </div>
+        <p class="att-help refund-hint">Open a payment to record a full or partial refund.</p>
         <div class="ledger-toolbar">
-          <div class="switches" id="types" role="group" aria-label="Transaction type"><button data-kind="all">All</button><button data-kind="payment">Payments</button><button data-kind="expense">Expenses</button></div>
+          <div class="switches" id="types" role="group" aria-label="Transaction type"><button data-kind="all">All</button><button data-kind="payment">Payments</button><button data-kind="refund">Refunds</button><button data-kind="expense">Expenses</button></div>
           <label class="search-field"><svg aria-hidden="true" viewBox="0 0 24 24" class="icon"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6"/></svg><input id="ledgerSearch" type="search" aria-label="Search transactions" placeholder="Search transactions…" autocomplete="off"></label>
         </div>
         <button id="programmeChip" class="button ghost hidden"></button>

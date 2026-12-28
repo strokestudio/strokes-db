@@ -16,7 +16,7 @@
     $('#sortSelect').addEventListener('change', loadClients);
     $('#searchInput').addEventListener('input', loadClients);
     $('#modalClose').addEventListener('click', closeModal);
-    $('#modalBackdrop').addEventListener('click', event => { if (event.target === $('#modalBackdrop') && !state.busy && !$('#transactionForm')) closeModal(); });
+    $('#modalBackdrop').addEventListener('click', event => { if (event.target === $('#modalBackdrop') && !state.busy && !$('#transactionForm,#refundForm,#visitForm,.daily-attendance-form')) closeModal(); });
     document.addEventListener('keydown',event=>{
       if (event.key==='Escape') {
         if (!state.busy) closeModal();
@@ -34,6 +34,7 @@
     $('#programmeFilter').onchange = loadClients;
     $('#logoutButton').addEventListener('click', handleLogout);
     $('#manageUsersButton').addEventListener('click', openUserManagement);
+    setupAttendance();
     setupWorkspace();
     $('#scheduleStartDate').value = localToday();
     $('#scheduleStartDate').addEventListener('change',()=>{
@@ -57,7 +58,8 @@
           delete childButton.dataset.longPressHandled;
           return;
         }
-        openScheduledClient(childButton.dataset.scheduleClient);
+        if (state.view==='attendance') openAttendance({clientId:childButton.dataset.scheduleClient},state.selectedDay);
+        else openScheduledClient(childButton.dataset.scheduleClient);
         return;
       }
       const button = event.target.closest('[data-day-attendance]');
@@ -140,6 +142,10 @@
 
   function forceSignOut(notify = true) {
     state.user = null;
+    state.attRequest++;
+    state.attPlan=null;
+    $('#attSearch').value='';
+    for (const el of $$('#attStudent,#attMatches,#attReports')) el.replaceChildren();
     state.students.clear();
     state.programmes = [];
     state.filtered = [];
@@ -300,7 +306,7 @@
     });
     $$('[data-kind]').forEach(button=>button.onclick=()=>{
       state.kind=button.dataset.kind;
-      if (state.kind!=='payment') state.ledgerProgramme=null;
+      if (state.kind==='expense') state.ledgerProgramme=null;
       renderLedger();
     });
     $('#ledgerSearch').oninput=()=>renderLedger();
@@ -314,7 +320,7 @@
     $('#breakdown').onclick=event=>{
       const button=event.target.closest('[data-prog]');
       if (!button) return;
-      state.kind='payment';
+      state.kind='all';
       state.ledgerProgramme=button.dataset.prog;
       $('#ledgerSearch').value='';
       renderLedger();
@@ -334,7 +340,7 @@
     $('#dashboardPage').classList.toggle('hidden',finance);
     $('#financePage').classList.toggle('hidden',!finance);
     $('.summary-grid').classList.toggle('hidden',state.view!=='overview');
-    $('.schedule-panel').classList.toggle('hidden',state.view==='students');
+    attendanceView('daily');
     $('#directory').classList.toggle('hidden',state.view==='attendance');
     const label={overview:'Studio overview',students:'Students',attendance:'Attendance',finances:'Finances'}[state.view];
     $('#pageTitle').textContent=label;
@@ -381,6 +387,7 @@
       state.paymentClients=report.clients;
       const rows=[
         ...report.payments.map(p=>({...p,kind:'payment',date:p.paymentDate,title:p.childName,programme:p.programmeName || 'Unassigned'})),
+        ...report.refunds.map(r=>({...r,kind:'refund',date:r.refundDate,title:r.childName,programme:r.programmeName||'Unassigned'})),
         ...report.expenses.map(e=>({...e,kind:'expense',date:e.expenseDate,title:e.description,programme:''}))
       ].sort((a,b)=>b.date.localeCompare(a.date)||String(b.createdAt).localeCompare(a.createdAt));
       state.report={period,start,end,rows};
@@ -395,11 +402,11 @@
       $('#financeProfit').textContent=formatMoney(profit);
       $('#profitLabel').textContent=profit<0?'Net loss':'Net profit';
       const count=(n,noun)=>n+' '+noun+(n===1?'':'s');
-      $('#paymentCount').textContent=count(report.payments.length,'payment');
+      $('#paymentCount').textContent=report.refunds.length?'Gross '+formatMoney(report.summary.gross)+' · Refunds '+formatMoney(report.summary.returned):count(report.payments.length,'payment');
       $('#expenseCount').textContent=count(report.expenses.length,'expense');
       const totals=new Map();
-      for (const p of rows.filter(x=>x.kind==='payment')) {
-        totals.set(p.programme,(totals.get(p.programme)||0)+Math.round(p.amount*100));
+      for (const p of rows.filter(x=>x.kind!=='expense')) {
+        totals.set(p.programme,(totals.get(p.programme)||0)+(p.kind==='refund'?-1:1)*Math.round(p.amount*100));
       }
       const ranked=[...totals].sort((a,b)=>b[1]-a[1]);
       $('#programmeBreakdown').classList.toggle('hidden',!ranked.length);
@@ -436,8 +443,8 @@
         <span>Date</span><span>Type</span><span>Student or expense</span><span>Note</span><span>Amount (PKR)</span></div>`+
       showing.map((r,i)=>`<button type="button" class="ledger-row" data-entry="${i}">
         <time datetime="${r.date}">${reportDate(r.date)}</time>
-        <span class="entry-type ${r.kind}">${r.kind==='payment'?'Payment':'Expense'}</span>
-        <span class="entry-name"><strong>${escapeHtml(r.title)}</strong>${r.programme?`<small>${escapeHtml(r.programme)}</small>`:''}</span>
+        <span class="entry-type ${r.kind}">${r.kind==='payment'?'Payment':r.kind==='refund'?'Refund':'Expense'}</span>
+        <span class="entry-name"><strong>${escapeHtml(r.title)}</strong>${r.programme?`<small>${escapeHtml(r.programme)}${r.kind==='payment' && r.refundable<r.amount ? r.refundable?' · Part refunded':' · Refunded':''}</small>`:''}</span>
         <span class="entry-note">${escapeHtml(r.notes||'—')}</span>
         <strong class="amount ${r.kind}">${signedAmount(r)}</strong></button>`).join(''):
       `<div class="empty-state"><h3>${heading}</h3><p>${filtered?'Try another name, programme or note.':'Add a payment or expense, or select another period.'}</p>
@@ -455,15 +462,87 @@
 
   function transactionDetails(r) {
     const el=document.createElement('div');
-    el.innerHTML=`<div class="modal-header"><p class="eyebrow">${r.kind==='payment'?'Payment':'Expense'}</p>
+    el.innerHTML=`<div class="modal-header"><p class="eyebrow">${r.kind==='payment'?'Payment':r.kind==='refund'?'Refund':'Expense'}</p>
       <h2 id="modalTitle">${escapeHtml(r.title)}</h2></div>
       <div class="details-grid">${detail('Date',reportDate(r.date))}${detail('Amount (PKR)',signedAmount(r))}
-      ${r.kind==='payment'?detail('Parent',r.parentName)+detail('Programme',r.programme)+detail('Plan ID',r.clientId):''}
+      ${r.kind!=='expense'?detail('Parent',r.parentName)+detail('Programme',r.programme)+detail('Plan ID',r.clientId):''}
+      ${r.kind==='payment'?detail('Refundable (PKR)',formatMoney(r.refundable)):''}
+      ${r.kind==='refund'?detail('Payment date',reportDate(r.paymentDate))+detail('Enrolment at refund',r.closePlan?'Deactivated':'Unchanged'):''}
+      ${r.paymentId?detail('Payment ID',r.paymentId):''}
       ${detail('Note',r.notes||'—')}</div>
       <div class="modal-actions"><button class="button primary">Done</button></div>`;
     $('button',el).onclick=closeModal;
+    if (r.kind==='payment' && r.refundable>0 && r.planStatus && r.paymentDate<=localToday()) {
+      const refund=document.createElement('button');
+      refund.className='button secondary';
+      refund.textContent='Record refund';
+      refund.onclick=()=>openRefund(r);
+      $('.modal-actions',el).prepend(refund);
+    }
     openModal(el);
   }
+
+  function openRefund(r) {
+    const content=document.createElement('div');
+    const today=localToday();
+    content.innerHTML=`<div class="modal-header"><p class="eyebrow">Payment · ${reportDate(r.paymentDate)}</p>
+      <h2 id="modalTitle">Record refund</h2></div>
+      <p><strong>${escapeHtml(r.title)}</strong> · ${escapeHtml(r.programme)} · ${escapeHtml(r.clientId)}</p>
+      <p class="att-context">PKR ${formatMoney(r.refundable)} available from PKR ${formatMoney(r.amount)} paid.</p>
+      <form id="refundForm" class="form-grid">
+        <label>Refund amount (PKR)<input type="number" name="amount" required min="0.01" max="${r.refundable}" step="0.01" inputmode="decimal"></label>
+        <label>Refund date<input type="date" required name="refundDate" min="${r.paymentDate}" max="${today}" value="${today}"></label>
+        <div class="full"><button type="button" class="action-btn" data-full>Use full balance</button>
+          <p class="field-help" data-after aria-live="polite"></p></div>
+        <label class="full">Reason<textarea name="notes" maxlength="1000" required rows="2"></textarea></label>
+        <label class="full">Enrolment after refund<select name="decision" required>
+          ${r.planStatus==='Active'?'<option value="">Choose what happens to sessions</option><option value="keep">Keep active · continue sessions</option><option value="close">Deactivate this enrolment · stop future sessions</option>':'<option value="keep">Keep '+r.planStatus.toLowerCase()+'</option>'}
+        </select></label>
+        <p class="field-help full" data-effect></p>
+        <p class="full">Only record money already returned to the family. Strokes DB does not transfer funds.</p>
+        <p class="form-error full hidden" role="alert"></p>
+        <div class="modal-actions full"><button type="button" class="button ghost" data-cancel>Cancel</button>
+          <button type="submit" class="button primary">Record refund</button></div>
+      </form>`;
+    openModal(content);
+    const form=$('form',content), f=form.elements, save=$('[type=submit]',form);
+    const update=()=>{
+      const remaining=Math.round(r.refundable*100)-Math.round(Number(f.amount.value)*100);
+      $('[data-after]',form).textContent=remaining<0?'Amount exceeds this payment’s available balance.':
+        'Refundable after this entry · PKR '+formatMoney(remaining/100);
+      $('[data-effect]',form).textContent=(f.decision.value==='close'?
+        'Stops this programme now. '+r.sessionsRemaining+' unused sessions stay on the inactive plan.':
+        'Session balance stays at '+r.sessionsRemaining+'.')+' Attendance history and other enrolments are kept.';
+    };
+    $('[data-full]',form).onclick=()=>{f.amount.value=r.refundable.toFixed(2);update();};
+    $('[data-cancel]',form).onclick=()=>transactionDetails(r);
+    form.oninput=update;
+    update();
+    f.amount.focus();
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      if (save.disabled || state.busy) return;
+      const payload={paymentId:r.paymentId,refundable:r.refundable,amount:f.amount.value,
+        refundDate:f.refundDate.value,notes:f.notes.value,closePlan:f.decision.value==='close'};
+      save.disabled=true;
+      try {
+        accept(await server('recordRefund',payload));
+      } catch(error) {
+        const box=$('.form-error',form);
+        box.textContent=error.message;
+        box.classList.remove('hidden');
+        save.disabled=false;
+        return;
+      }
+      closeModal();
+      toast(payload.closePlan?'Refund recorded · Enrolment deactivated':'Refund recorded','success');
+      clearLedgerFilters();
+      const report=state.report, day=payload.refundDate;
+      await Promise.all([refreshAll(),day<report.start || day>report.end?
+        loadReport('custom',day,day):loadReport(report.period,report.start,report.end)]);
+    };
+  }
+
 
   function exportReport() {
     const cell=value=>{
@@ -472,8 +551,8 @@
       return '"'+str.replaceAll('"','""')+'"';
     };
     const entries=state.matches.map(r=>[r.date,r.kind,r.title,r.programme,r.parentName,r.clientId,
-      r.kind==='payment'?r.amount:-r.amount,r.notes]);
-    const rows=[['Date','Type','Student or expense','Programme','Parent','Plan ID','Amount (PKR)','Note'],...entries];
+      r.kind==='payment'?r.amount:-r.amount,r.notes,r.paymentId,r.refundId]);
+    const rows=[['Date','Type','Student or expense','Programme','Parent','Plan ID','Amount (PKR)','Note','Payment ID','Refund ID'],...entries];
     const url=URL.createObjectURL(new Blob(['\uFEFF'+rows.map(row=>row.map(cell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));
     const link=document.createElement('a');
     link.href=url;
@@ -587,7 +666,7 @@
         <div><strong>${escapeHtml(p.programmeName)}</strong> ${statusBadge(p.status)}
           <small>${escapeHtml(p.clientId)} · Started ${prettyDate(p.startDate)}</small></div>
         <div><strong>${p.sessionsAttended} / ${p.planDays} attended</strong><small>${p.sessionsRemaining} left · Next ${p.status==='Active'?prettyDate(p.nextDate):'—'}</small></div>
-        <div><small>Paid (PKR)</small><strong>${p.totalPaid===null?'—':formatMoney(p.totalPaid)}</strong></div>
+        <div><small>Net paid (PKR)</small><strong>${p.totalPaid===null?'—':formatMoney(p.totalPaid)}</strong></div>
         <div class="actions">${actionButtons(p)}</div></div>`).join('') || '<p class="no-plan">Not enrolled yet</p>'}
       </article>`).join('');
     $('#emptyState').classList.toggle('hidden', visible.length>0);
@@ -600,7 +679,7 @@
     return [
       !p.programmeId ? button('assign','Assign programme','enrol') : '',
       button('view','View'), button('edit','Edit plan'),
-      p.status==='Active' && p.sessionsRemaining ? button('attendance','Attendance','attend') : '',
+      p.status==='Active' && p.sessionsRemaining ? button('attendance','Mark attendance','attend') : '',
       button('pay','Add payment','pay'),
       `<details class="more-actions"><summary aria-label="More plan actions" title="More plan actions">•••</summary>
         <div>${button('extend','Extend')}${button('status',p.status==='Inactive'?'Activate':'Deactivate')}</div></details>`
@@ -664,7 +743,7 @@
     $('#dailyList').innerHTML=`<div class="daily-head"><div><h3>${prettyScheduleDate(selected.date)}</h3>
       <span>${participants.length?marked+' of '+participants.length+' marked':'No sessions scheduled'}</span></div>
       ${participants.length?`<button class="button primary" data-day-attendance="${selected.date}">${marked?'Review attendance':'Mark attendance'}</button>`:''}</div>
-      <div class="participants">${participants.map(c=>`<button class="participant" data-schedule-client="${escapeAttr(c.clientId)}" data-phone="${escapeAttr(c.contactNumber)}" title="Edit plan · Hold for WhatsApp">
+      <div class="participants">${participants.map(c=>`<button class="participant" data-schedule-client="${escapeAttr(c.clientId)}" data-phone="${escapeAttr(c.contactNumber)}" title="${state.view==='attendance'?'Mark attendance':'Edit plan'} · Hold for WhatsApp">
         <span class="initials">${escapeHtml(initials(c.childName))}</span>
         <span><strong>${escapeHtml(c.childName)}</strong><small>${escapeHtml(c.programmeName||'Unassigned')} · ${escapeHtml(c.parentName)}</small></span>
         ${statusBadge(c.attendanceStatus)}</button>`).join('')}</div>`;
@@ -744,37 +823,56 @@
       }
       return openModal(content);
     }
-    content.innerHTML = `<div class="modal-header"><p class="eyebrow">${escapeHtml(clients[0].programmeName || 'Unassigned')}</p><h2 id="modalTitle">${escapeHtml(prettyScheduleDate(day.date))}</h2></div><p>Checked children will be marked <strong>Present</strong>. Unchecked children will be marked <strong>Absent</strong>.</p><form class="daily-attendance-form"><div class="roster-tools"><button type="button" class="button ghost" data-select-all>Select All</button><button type="button" class="button ghost" data-deselect-all>Deselect All</button><strong data-roster-count></strong></div><div class="attendance-roster">${clients.map(client => `<label class="attendance-person"><input type="checkbox" name="presentClientIds" value="${escapeAttr(client.clientId)}" ${client.attendanceStatus === 'Present' ? 'checked' : ''}><span><strong>${escapeHtml(client.childName)}</strong><small>${escapeHtml(client.programmeName || "Unassigned")} · ${escapeHtml(client.parentName)}</small></span><em data-attendance-state>${client.attendanceStatus === 'Present' ? 'Present' : client.attendanceStatus === 'Absent' ? 'Absent' : 'Not marked'}</em></label>`).join('')}</div><div class="modal-actions"><button type="button" class="button ghost" data-close>Cancel</button><button type="submit" class="button primary">Save Attendance</button></div></form>`;
+    content.innerHTML=`<div class="modal-header"><p class="eyebrow">${escapeHtml(clients[0].programmeName||'Unassigned')}</p>
+      <h2 id="modalTitle">${prettyScheduleDate(day.date)}</h2></div>
+      <form class="daily-attendance-form"><p class="meta">Only changed entries are saved. Pending students stay unmarked.</p>
+      <div class="roster-tools"><button type="button" class="button ghost" data-all>Mark pending present</button>
+      <button type="button" class="button ghost" data-reset>Reset</button><strong data-count></strong></div>
+      <div class="attendance-roster">${clients.map(c=>`<div class="att-person">
+        <div><strong>${escapeHtml(c.childName)}</strong><small>${escapeHtml(c.parentName)}${c.scheduled?'':' · Unscheduled'}</small></div>
+        <select aria-label="Status for ${escapeAttr(c.childName)}">${statusOptions(c.attendanceStatus,c.attendanceStatus==='Pending')}</select>
+        <details><summary>Session note${c.attendanceNote?' · 1':''}</summary>
+        <textarea rows="2" aria-label="Note for ${escapeAttr(c.childName)}" maxlength="1000">${escapeHtml(c.attendanceNote||'')}</textarea></details>
+      </div>`).join('')}</div>
+      <div class="modal-actions"><button type="button" class="button ghost" data-close>Cancel</button>
+      <button type="submit" class="button primary">Save attendance</button></div></form>`;
     openModal(content);
-    const form = $('form', content);
-    const boxes = () => $$('input[name="presentClientIds"]', form);
-    const updateRoster = () => {
-      const checked = boxes().filter(box => box.checked).length;
-      $('[data-roster-count]', form).textContent = `${checked} present · ${boxes().length - checked} absent`;
-      boxes().forEach(box => {
-        const stateLabel = $('[data-attendance-state]', box.closest('.attendance-person'));
-        stateLabel.textContent = box.checked ? 'Present' : 'Absent';
-        box.closest('.attendance-person').classList.toggle('is-present', box.checked);
-      });
-    };
-    $('[data-select-all]', form).addEventListener('click', () => { boxes().forEach(box => box.checked = true); updateRoster(); });
-    $('[data-deselect-all]', form).addEventListener('click', () => { boxes().forEach(box => box.checked = false); updateRoster(); });
-    form.addEventListener('change', updateRoster);
-    $('[data-close]', form).addEventListener('click', closeModal);
-    form.addEventListener('submit', async event => {
-      event.preventDefault();
-      const presentClientIds = boxes().filter(box => box.checked).map(box => box.value);
-      try {
-        const result = await server('saveDailyAttendance', { attendanceDate: day.date, presentClientIds, programmeId:clients[0].programmeId, programmeDescription:clients[0].programmeDescription, rosterIds:clients.map(c=>c.clientId) });
-        accept(result);
-        toast(`${result.presentCount} present · ${result.absentCount} absent`, 'success');
-        closeModal();
-        await refreshAll();
-      } catch (error) { showError(error, 'Unable to save daily attendance.'); }
+    const form=$('form',content), save=$('[type=submit]',form);
+    const rows=$$('.att-person',form);
+    const changes=()=>rows.flatMap((row,i)=>{
+      const c=clients[i], status=$('select',row).value,notes=$('textarea',row).value;
+      if (status==='Pending' || (status===c.attendanceStatus && notes===(c.attendanceNote||''))) return [];
+      return [{clientId:c.clientId,status,notes,recordedAt:c.recordedAt}];
     });
-    updateRoster();
+    const update=()=>{
+      rows.forEach(row=>row.dataset.status=$('select',row).value);
+      const count=changes().length;
+      const missing=rows.some(row=>row.dataset.status==='Pending' && $('textarea',row).value.trim());
+      $('[data-count]',form).textContent=missing?'Select a status for each note':count+' changed';
+      save.disabled=missing||!count;
+    };
+    form.oninput=update;
+    form.onchange=update;
+    $('[data-all]',form).onclick=()=>{
+      for(const select of $$('select',form)) if(select.value==='Pending') select.value='Present';
+      update();
+    };
+    $('[data-reset]',form).onclick=()=>{form.reset();update();};
+    $('[data-close]',form).onclick=closeModal;
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      if(save.disabled || state.busy) return;
+      save.disabled=true;
+      try {
+        const result=accept(await server('saveDailyAttendance',{attendanceDate:day.date,entries:changes(),
+          programmeId:clients[0].programmeId,programmeDescription:clients[0].programmeDescription,rosterIds:clients.map(c=>c.clientId)}));
+        toast('Attendance saved · '+result.savedCount+' updated','success');
+        closeModal();
+        await syncAttendance();
+      } catch(error) {update();showError(error,'Unable to save daily attendance.');}
+    };
+    update();
   }
-
 
   function openWhatsApp(phone) {
     const link = document.createElement('a');
@@ -1096,19 +1194,277 @@
     return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
   }
 
-  function openAttendance(client) {
-    const content = document.createElement('div');
-    const suggestedDate = localToday();
-    content.innerHTML = `<div class="modal-header"><p class="eyebrow">Record a visit</p><h2 id="modalTitle">Mark Attendance</h2></div><p>Recording attendance for <strong>${escapeHtml(client.childName)} · ${escapeHtml(client.programmeName)}</strong>.</p><form class="mini-form"><label>Attendance date<input name="attendanceDate" type="date" required value="${escapeAttr(suggestedDate)}"></label><label>Note<textarea name="notes" rows="3" maxlength="1000" placeholder="Optional attendance note"></textarea></label><div class="modal-actions"><button type="button" class="button ghost" data-close>Cancel</button><button class="button primary" type="submit">Record Attendance</button></div></form>`;
-    openModal(content); $('[data-close]', content).addEventListener('click', closeModal);
-    $('form', content).addEventListener('submit', async event => {
-      event.preventDefault(); if (!event.currentTarget.reportValidity()) return;
-      const data = Object.fromEntries(new FormData(event.currentTarget).entries()); data.clientId = client.clientId;
-      try { const result = await server('markAttendance', data); accept(result); toast(result.message, 'success'); closeModal(); await refreshAll(); }
-      catch (error) { showError(error, 'Unable to record attendance. Please try again'); }
-    });
+  function setupAttendance() {
+    state.attMode='daily';
+    $$('[data-att-view]').forEach(b=>b.onclick=()=>attendanceView(b.dataset.attView));
+    $('#attSearch').oninput=()=>studentMatches();
+    $('#attMore').onclick=()=>studentMatches(state.attLimit+20);
+    $('#attMatches').onclick=e=>{
+      const btn=e.target.closest('[data-pick]');
+      if (btn) chooseStudent(btn.dataset.pick);
+    };
   }
 
+  function attendanceView(mode) {
+    state.attMode=mode;
+    state.attRequest=(state.attRequest||0)+1;
+    const active=state.view==='attendance';
+    $('#attendanceTabs').classList.toggle('hidden',!active);
+    $$('[data-att-view]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.attView===mode)));
+    $('.schedule-panel').classList.toggle('hidden',state.view!=='overview' && !(active && mode==='daily'));
+    $('#byStudent').classList.toggle('hidden',!active || mode!=='student');
+    $('#attReports').classList.toggle('hidden',!active || mode!=='reports');
+    if (!active) return;
+    if (mode==='student') {
+      if (state.attPlan) loadStudentMonth(state.attPlan);
+      else studentMatches();
+    }
+    if (mode==='reports') loadAttendanceReport();
+  }
+
+  function studentMatches(limit=20) {
+    state.attPlan=null;
+    state.attRequest++;
+    $('#attStudent').replaceChildren();
+    $('#attPicker').classList.remove('hidden');
+    const query=$('#attSearch').value.trim().toLowerCase();
+    const matches=[...state.students.values()].filter(s=>s.plans.length &&
+      [s.childName,s.parentName,s.contactNumber,...s.plans.flatMap(c=>[c.programmeName,c.clientId])]
+        .some(v=>String(v).toLowerCase().includes(query))).sort((a,b)=>a.childName.localeCompare(b.childName));
+    state.attLimit=limit;
+    $('#attMatchCount').textContent=matches.length+' student'+(matches.length===1?'':'s');
+    $('#attMatches').innerHTML=matches.slice(0,limit).map(s=>`<button class="att-match" data-pick="${escapeAttr(s.studentId)}">
+      <span class="initials">${escapeHtml(initials(s.childName))}</span>
+      <span><strong>${escapeHtml(s.childName)}</strong><small>${escapeHtml(s.parentName)} · ${escapeHtml(s.contactNumber)}</small></span>
+      <span class="att-programmes">${escapeHtml([...new Set(s.plans.map(p=>p.programmeName))].join(' · '))}</span>
+      <span aria-hidden="true">›</span></button>`).join('') ||
+      '<p class="empty-state">'+(query?'No matching students with an enrolment.':'Enrol a student in a programme to start recording attendance.')+'</p>';
+    $('#attMore').classList.toggle('hidden',matches.length<=limit);
+  }
+
+  function chooseStudent(id,planId) {
+    const plans=state.students.get(id)?.plans || [];
+    const term=$('#attSearch').value.trim().toLowerCase();
+    const plan=plans.find(p=>p.clientId===planId) || plans.find(p=>term && (p.programmeName+' '+p.clientId).toLowerCase().includes(term)) || plans.find(p=>p.status==='Active') || plans[0];
+    if (!plan) return studentMatches();
+    state.studentMonth=localToday().slice(0,7);
+    loadStudentMonth(plan.clientId);
+  }
+
+  function monthShift(key,delta) {
+    const d=new Date(key+'-01T00:00:00Z');
+    d.setUTCMonth(d.getUTCMonth()+delta);
+    return d.toISOString().slice(0,7);
+  }
+  function monthName(key,short=false) {
+    return new Date(key+'-01T00:00:00Z').toLocaleDateString('en-GB',{month:short?'short':'long',year:short?'2-digit':'numeric',timeZone:'UTC'});
+  }
+  function monthControl(key) {
+    return `<div class="att-month"><button class="button ghost" aria-label="Previous month" data-shift="-1">‹</button>
+      <input aria-label="Attendance month" type="month" value="${key}" min="1900-01" max="9998-12">
+      <button class="button ghost" aria-label="Next month" data-shift="1">›</button></div>`;
+  }
+  function wireMonth(root,key,onChange) {
+    const input=$('input[type=month]',root);
+    const change=value=>{
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(value) || value<'1900-01' || value>'9998-12') {input.value=key;return;}
+      onChange(value);
+    };
+    input.onchange=()=>change(input.value);
+    $$('[data-shift]',root).forEach(b=>b.onclick=()=>change(monthShift(key,Number(b.dataset.shift))));
+  }
+  function attendanceStats(rows) {
+    const sums={present:0,absent:0,makeup:0,leave:0};
+    for(const row of rows) {
+      if (row.status) sums[row.status.toLowerCase()]++;
+      else for(const key of Object.keys(sums)) sums[key]+=row[key];
+    }
+    const attended=sums.present+sums.makeup, counted=attended+sums.absent;
+    return {...sums,attended,counted,rate:counted?Math.round(100*attended/counted)+'%':'—'};
+  }
+  function attendanceMetrics(s) {
+    return `<div class="att-metrics"><div><small>Attendance</small><strong>${s.rate}</strong></div>
+      ${['Present','Absent','Leave','Makeup'].map(name=>`<div><small class="${name.toLowerCase()}">${name}</small><strong>${s[name.toLowerCase()]}</strong></div>`).join('')}</div>
+      <p class="att-help">Present and makeup sessions count as attended. Leave and unmarked dates are excluded from the rate.</p>`;
+  }
+
+  async function loadStudentMonth(id) {
+    const root=$('#attStudent');
+    const revision=++state.attRequest;
+    state.attPlan=id;
+    $('#attPicker').classList.add('hidden');
+    root.innerHTML='<p class="panel">Loading attendance…</p>';
+    try {
+      const data=accept(await server('getClientDetails',id));
+      if (revision!==state.attRequest) return;
+      drawStudentMonth(data);
+    } catch(error) {
+      if (revision===state.attRequest) {studentMatches();showError(error,'Unable to load attendance.');}
+    }
+  }
+
+  function drawStudentMonth(data) {
+    const {client:c,attendance}=data;
+    const root=$('#attStudent'), key=state.studentMonth;
+    const plans=state.students.get(c.studentId)?.plans || [c];
+    const marks=new Map(attendance.map(a=>[a.attendanceDate,a]));
+    const dates=new Set(c.sessionDates);
+    const days=[...new Set([...dates,...marks.keys()])].filter(day=>day.startsWith(key)).sort();
+    const stats=attendanceStats(attendance.filter(a=>a.attendanceDate.startsWith(key)));
+    const first=new Date(key+'-01T00:00:00Z');
+    const offset=(first.getUTCDay()+6)%7;
+    const length=new Date(new Date(monthShift(key,1)+'-01T00:00:00Z').getTime()-86400000).getUTCDate();
+    const today=localToday();
+    const allowed=day=>c.status!=='Inactive' && (c.sessionsRemaining>0 || marks.has(day));
+    const button=(day,inner,classes)=>`<button class="${classes}" data-visit="${day}" ${allowed(day)?'':'disabled'}
+      aria-label="${reportDate(day)}, ${marks.get(day)?.status || (dates.has(day)?'Scheduled':'Unscheduled')}">${inner}</button>`;
+    root.innerHTML=`<section class="panel">
+      <div class="panel-heading"><div><h2>${escapeHtml(c.childName)}</h2><small>${escapeHtml(c.parentName)} · ${escapeHtml(c.contactNumber)}</small></div>
+        <button class="button ghost" data-change>Change student</button></div>
+      <div class="att-plan"><label>Programme and enrolment<select id="attPlan">${plans.map(p=>`<option value="${escapeAttr(p.clientId)}" ${p.clientId===c.clientId?'selected':''}>${escapeHtml(p.programmeName||'Unassigned')} · ${escapeHtml(p.clientId)} · ${p.status} · ${p.sessionsRemaining} left</option>`).join('')}</select></label>
+      <div><small>Plan balance</small><strong>${c.sessionsRemaining} of ${c.planDays} left</strong></div>
+      ${c.status==='Active'?'<button class="button primary" data-mark>+ Mark attendance</button>':statusBadge(c.status)}</div>
+      ${attendanceMetrics(stats)}</section>
+      <div class="att-columns"><section class="panel"><div class="panel-heading"><h2>Monthly calendar</h2>${monthControl(key)}</div>
+      <div class="att-grid">${['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(d=>'<small>'+d+'</small>').join('')}
+      ${'<span></span>'.repeat(offset)}${Array.from({length},(_,i)=>{
+        const day=key+'-'+String(i+1).padStart(2,'0');
+        const status=marks.get(day)?.status || (dates.has(day)?'Scheduled':'');
+        return button(day,`${i+1}<span>${status[0]||''}</span>`,'att-date '+status.toLowerCase()+(day===today?' is-today':''));
+      }).join('')}</div><div class="att-legend">${['Scheduled','Present','Absent','Leave','Makeup'].map(statusBadge).join('')}</div>
+      <p class="att-help">${c.status==='Inactive'?'This enrolment is inactive.':c.sessionsRemaining?'Select any day to mark, correct or add an unscheduled session.':'Select a recorded day to make a correction.'}</p></section>
+      <section class="panel"><div class="panel-heading"><h2>Session history</h2><small>${monthName(key)}</small></div>
+        <div class="att-history">${days.map(day=>{
+          const a=marks.get(day);
+          return button(day,`<span><strong>${prettyScheduleDate(day)}</strong>${dates.has(day)?'':'<small>Unscheduled</small>'}</span>
+            ${statusBadge(a?.status || 'Scheduled')}${a?.notes?'<small>'+escapeHtml(a.notes)+'</small>':''}`,'att-record');
+        }).join('') || '<p class="meta">No sessions this month.</p>'}</div>
+        <button data-full class="button ghost">View full plan history</button></section></div>`;
+    $('[data-change]',root).onclick=()=>{studentMatches();$('#attSearch').focus();};
+    $('#attPlan').onchange=e=>loadStudentMonth(e.target.value);
+    wireMonth(root,key,value=>{state.studentMonth=value;drawStudentMonth(data);});
+    $('[data-full]',root).onclick=()=>openDetails(c.clientId);
+    if ($('[data-mark]',root)) $('[data-mark]',root).onclick=()=>editVisit(data,today);
+    $$('[data-visit]',root).forEach(b=>b.onclick=()=>editVisit(data,b.dataset.visit));
+  }
+
+  async function loadAttendanceReport(month=state.attMonth||localToday().slice(0,7)) {
+    state.attMonth=month;
+    const root=$('#attReports'), request=++state.attRequest;
+    try {
+      const {rows}=accept(await server('getAttendanceReport',month));
+      if (request!==state.attRequest) return;
+      const key=r=>JSON.stringify([r.programmeId,r.programmeDescription]);
+      const programmes=new Map(rows.map(r=>[key(r),r.programmeName]));
+      if (!programmes.has(state.reportProgramme)) state.reportProgramme='';
+      const render=()=>{
+        const selected=rows.filter(r=>!state.reportProgramme || key(r)===state.reportProgramme);
+        const current=selected.filter(r=>r.month===month);
+        const months=Array.from({length:6},(_,i)=>monthShift(month,i-5));
+        root.innerHTML=`<section class="panel">
+          <div class="panel-heading"><h2>Monthly attendance</h2>${monthControl(month)}</div>
+          <select id="reportProgramme" aria-label="Filter report by programme"><option value="">All programmes</option>
+          ${[...programmes].map(([id,label])=>`<option value="${escapeAttr(id)}" ${state.reportProgramme===id?'selected':''}>${escapeHtml(label)}</option>`).join('')}</select>
+          ${attendanceMetrics(attendanceStats(current))}
+          ${current.length?'':'<p class="meta">No attendance recorded this month.</p>'}</section>
+          <section class="panel"><div class="panel-heading"><h2>Six-month trend</h2><small>Attendance rate</small></div>
+          <div class="att-trend">${months.map(m=>{
+            const s=attendanceStats(selected.filter(r=>r.month===m));
+            return `<button data-month="${m}" title="${s.attended} of ${s.counted} attended">
+              <strong>${s.rate}</strong><span><i style="height:${s.counted?s.rate:'0%'}"></i></span><small>${monthName(m,true)}</small></button>`;
+          }).join('')}</div></section>
+          <section class="panel"><div class="panel-heading"><h2>By programme</h2><small>${monthName(month)}</small></div>
+          ${current.map(row=>{
+            const s=attendanceStats([row]);
+            const prev=selected.find(r=>key(r)===key(row) && r.month===months[4]);
+            return `<div class="att-summary"><strong>${escapeHtml(row.programmeName)}</strong><b>${s.rate}</b>
+              <small>${s.present} present · ${s.absent} absent · ${s.leave} leave · ${s.makeup} makeup</small>
+              <small>Last month ${prev?attendanceStats([prev]).rate:'—'}</small></div>`;
+          }).join('') || '<p class="meta">Choose a month with recorded sessions.</p>'}</section>`;
+        wireMonth(root,month,loadAttendanceReport);
+        $('#reportProgramme').onchange=e=>{state.reportProgramme=e.target.value;render();};
+        $$('[data-month]',root).forEach(b=>b.onclick=()=>loadAttendanceReport(b.dataset.month));
+      };
+      render();
+    } catch(error) {
+      if (request!==state.attRequest) return;
+      root.innerHTML='<div class="panel"><button class="button ghost">Retry report</button></div>';
+      $('button',root).onclick=()=>loadAttendanceReport(month);
+      showError(error,'Unable to load the report.');
+    }
+  }
+
+  function statusOptions(current,allowBlank=false) {
+    const list=['Present','Absent','Leave','Makeup'];
+    if (allowBlank) list.unshift('Pending');
+    return list.map(status=>`<option ${current===status?'selected':''}>${status}</option>`).join('');
+  }
+
+  async function openAttendance(client,day=localToday()) {
+    try {
+      const data=accept(await server('getClientDetails',client.clientId));
+      editVisit(data,day);
+    } catch(error) {showError(error,'Unable to load attendance.');}
+  }
+
+  async function syncAttendance() {
+    await refreshAll();
+    if (state.view==='attendance' && state.attMode!=='daily') attendanceView(state.attMode);
+  }
+
+  function editVisit(data,day) {
+    const {client:c,attendance}=data;
+    const content=document.createElement('div');
+    content.innerHTML=`<div class="modal-header"><p class="eyebrow">${escapeHtml(c.programmeName||'Unassigned')} · ${escapeHtml(c.clientId)}</p>
+      <h2 id="modalTitle">Mark attendance</h2></div>
+      <p><strong>${escapeHtml(c.childName)}</strong> · ${c.sessionsRemaining} sessions left</p>
+      <form class="mini-form" id="visitForm">
+      <label>Attendance date<input type="date" required name="attendanceDate" value="${day}"></label>
+      <div class="att-context" data-context></div>
+      <label>Attendance status<select name="status"></select></label>
+      <p class="meta" data-impact></p>
+      <label>Session note<textarea rows="3" name="notes" maxlength="1000" placeholder="Optional"></textarea></label>
+      <div class="modal-actions"><button class="button ghost" type="button" data-cancel>Cancel</button><button class="button primary" type="submit">Save attendance</button></div></form>`;
+    openModal(content);
+    const form=$('form',content),fields=form.elements,save=$('[type=submit]',form);
+    let old;
+    const impact=()=>{
+      const cost=s=>Number(['Present','Makeup'].includes(s));
+      const left=c.sessionsRemaining+cost(old?.status)-cost(fields.status.value);
+      const blocked=c.status==='Inactive'||(!old && !c.sessionsRemaining)||left<0;
+      save.disabled=blocked || !fields.attendanceDate.value;
+      $('[data-impact]',form).textContent=blocked?'No sessions available. Check the plan or choose an existing record.':
+        (cost(fields.status.value)?'Uses one session. ':'Uses no sessions. ')+left+' remaining after saving.';
+    };
+    const fill=()=>{
+      const value=fields.attendanceDate.value;
+      old=attendance.find(a=>a.attendanceDate===value);
+      $('#modalTitle').textContent=old?'Edit attendance':'Mark attendance';
+      save.textContent=old?'Save changes':'Save attendance';
+      $('[data-context]',form).textContent=(c.sessionDates.includes(value)?'Scheduled':'Unscheduled')+
+        (old?' · Currently '+old.status:' · No attendance recorded');
+      fields.status.innerHTML=statusOptions(old?.status||'Present');
+      fields.notes.value=old?.notes||'';
+      impact();
+    };
+    fields.attendanceDate.oninput=fill;
+    fields.status.onchange=impact;
+    fill();
+    $('[data-cancel]',form).onclick=closeModal;
+    form.onsubmit=async e=>{
+      e.preventDefault();
+      if (save.disabled || state.busy) return;
+      save.disabled=true;
+      const payload={...Object.fromEntries(new FormData(form)),clientId:c.clientId,recordedAt:old?.recordedAt??null};
+      try {
+        accept(await server('saveAttendance',payload));
+        if (state.attPlan===c.clientId) state.studentMonth=payload.attendanceDate.slice(0,7);
+        closeModal();
+        toast(payload.status+' saved for '+c.childName,'success');
+        await syncAttendance();
+      } catch(error) {impact();showError(error,'Unable to save attendance.');}
+    };
+  }
   function openExtension(client) {
     const content = document.createElement('div');
     content.innerHTML = `<div class="modal-header"><p class="eyebrow">Add sessions</p><h2 id="modalTitle">Extend Plan</h2></div><p><strong>${escapeHtml(client.childName)} · ${escapeHtml(client.programmeName)}</strong> currently has ${client.planDays} plan days and ${client.sessionsRemaining} remaining.</p><form class="mini-form"><div class="session-date-field"><label>New session dates</label><p class="field-help">Dates already in this plan cannot be added again.</p><div class="date-adder"><input name="sessionDatePicker" type="date"><button type="button" class="button ghost" data-add-session-date>Add Date</button></div><div class="selected-dates" data-selected-dates></div><p class="form-error hidden" data-date-error>Select at least one session date.</p></div><div class="modal-actions"><button type="button" class="button ghost" data-close>Cancel</button><button class="button primary" type="submit">Add Sessions</button></div></form>`;
@@ -1129,17 +1485,27 @@
       const result = await server('getClientDetails', clientId); accept(result);
       const c = result.client; const content = document.createElement('div');
       const history = result.attendance || [];
-      content.innerHTML = `<div class="modal-header"><p class="eyebrow">${escapeHtml(c.clientId)}</p><h2 id="modalTitle">${escapeHtml(c.childName)}</h2></div>${c.sessionsRemaining === 0 ? '<div class="plan-completed">✓ Plan Completed</div>' : ''}<div class="details-grid">${detail('Programme',c.programmeName || 'Unassigned')}${detail('Parent',c.parentName)}${detail('Contact',c.contactNumber)}${detail('Instagram',c.parentInstagramId || '—')}${detail('Age',c.childAge)}${detail('Gender',c.gender || 'Not specified')}${detail('Plan days',c.planDays)}${detail('Attended',c.sessionsAttended)}${detail('Remaining',c.sessionsRemaining)}${detail('Status',c.status)}${detail('Notes',c.notes || '—')}</div><h3>Scheduled dates</h3><div class="session-date-list">${(c.sessionDates || []).map(date => `<span class="session-date-label">${prettyDate(date)}</span>`).join('') || '<span class="meta">No confirmed dates.</span>'}</div><div class="history"><h3>Attendance history</h3><div data-history>${history.length ? history.map(a => `<div class="history-row"><strong>${prettyDate(a.attendanceDate)}<br><small>${escapeHtml(a.status)}</small></strong><p>${escapeHtml(a.notes || 'No note')}<br><small>Recorded ${prettyDateTime(a.recordedAt)}</small></p><button class="button danger" data-undo="${escapeAttr(a.attendanceId)}">Undo</button></div>`).join('') : '<p class="meta">No attendance recorded yet.</p>'}</div></div>`;
+      content.innerHTML = `<div class="modal-header"><p class="eyebrow">${escapeHtml(c.clientId)}</p><h2 id="modalTitle">${escapeHtml(c.childName)}</h2></div>${c.sessionsRemaining === 0 ? '<div class="plan-completed">✓ Plan Completed</div>' : ''}<div class="details-grid">${detail('Programme',c.programmeName || 'Unassigned')}${detail('Parent',c.parentName)}${detail('Contact',c.contactNumber)}${detail('Instagram',c.parentInstagramId || '—')}${detail('Age',c.childAge)}${detail('Gender',c.gender || 'Not specified')}${detail('Plan days',c.planDays)}${detail('Attended',c.sessionsAttended)}${detail('Remaining',c.sessionsRemaining)}${detail('Status',c.status)}${detail('Notes',c.notes || '—')}</div><div class="att-detail-actions"><button class="button ghost" data-calendar>Attendance calendar</button>${c.status==='Active'?'<button class="button primary" data-quick>Mark attendance</button>':''}</div><h3>Scheduled dates</h3><div class="session-date-list">${(c.sessionDates || []).map(date => `<span class="session-date-label">${prettyDate(date)}</span>`).join('') || '<span class="meta">No confirmed dates.</span>'}</div><div class="history"><h3>Attendance history</h3><div data-history>${history.length ? history.map(a => `<div class="history-row"><strong>${prettyDate(a.attendanceDate)}<br><small>${escapeHtml(a.status)}</small></strong><p>${escapeHtml(a.notes || 'No note')}<br><small>Recorded ${prettyDateTime(a.recordedAt)}</small></p>${c.status!=='Inactive'?`<button class="button ghost" data-edit-visit="${escapeAttr(a.attendanceDate)}">Edit</button>`:''}<button class="button danger" data-undo="${escapeAttr(a.attendanceId)}">Undo</button></div>`).join('') : '<p class="meta">No attendance recorded yet.</p>'}</div></div>`;
       openModal(content);
+      if ($('[data-quick]',content)) $('[data-quick]',content).onclick=()=>editVisit(result,localToday());
+      $('[data-calendar]',content).onclick=()=>{
+        closeModal();
+        if (location.hash!=='#attendance') {window.history.pushState(null,'','#attendance');displayView();}
+        state.attPlan=null;
+        attendanceView('student');
+        chooseStudent(c.studentId,c.clientId);
+        window.scrollTo(0,0);
+      };
+      $$('[data-edit-visit]',content).forEach(b=>b.onclick=()=>editVisit(result,b.dataset.editVisit));
       $('[data-history]', content).addEventListener('click', event => {
-        const button = event.target.closest('[data-undo]'); if (button) confirmUndo(button.dataset.undo, clientId);
+        const button = event.target.closest('[data-undo]'); if (button) confirmUndo(button.dataset.undo, clientId,history.find(a=>a.attendanceId===button.dataset.undo).recordedAt);
       });
     } catch (error) { showError(error, 'Unable to load client details.'); }
   }
 
-  function confirmUndo(attendanceId, clientId) {
+  function confirmUndo(attendanceId, clientId, recordedAt) {
     openConfirm('Undo attendance?', 'This removes the attendance entry and recalculates the session totals.', async () => {
-      try { const result = await server('undoAttendance', attendanceId); accept(result); toast(result.message, 'success'); closeModal(); await refreshAll(); await openDetails(clientId); }
+      try { const result = await server('undoAttendance', attendanceId,recordedAt); accept(result); toast(result.message, 'success'); closeModal(); await syncAttendance(); await openDetails(clientId); }
       catch (error) { showError(error, 'Unable to undo attendance.'); }
     }, 'Undo Attendance');
   }

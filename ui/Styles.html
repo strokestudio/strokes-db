@@ -395,4 +395,100 @@ input[type=checkbox]{width:19px;height:19px;accent-color:var(--purple);margin:0;
   .modal-actions .button{flex-basis:40%}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+/* Attendance and refunds */
+#attendanceTabs{width:fit-content}
+#attMatches{margin:12px 0}
+.att-match,.att-record{display:grid;width:100%;align-items:center;text-align:left;border-bottom:1px solid var(--line);gap:6px 14px;padding:15px 6px;overflow-wrap:anywhere}
+.att-match{grid-template-columns:auto minmax(0,1fr) minmax(0,1fr) auto}
+.att-match:hover,.att-record:hover,.att-trend button:hover{background:#f8f6ff}
+.att-match small,.att-person small,.att-plan strong,.att-record small,.att-plan select{display:block;margin-top:4px}
+.att-programmes{font-size:.9rem;color:var(--dark)}
+.att-plan,.att-detail-actions,.att-legend,.att-month{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.att-plan{gap:18px;align-items:end}
+.att-plan>label{flex:1 1 290px}
+.att-plan>div{padding-bottom:2px}
+.att-detail-actions{margin:16px 0}
+.att-metrics{display:grid;grid-template-columns:1.2fr repeat(4,1fr);margin-top:20px;gap:10px}
+.att-metrics>div{padding:13px 16px;border-radius:12px;background:var(--bg)}
+.att-metrics small{font-weight:650}
+.att-metrics strong{display:block;font-size:1.45rem;letter-spacing:-.035em;margin-top:3px}
+.att-metrics>div:first-child{background:var(--purple)}
+.att-metrics>div:first-child>*{color:white}
+.att-help{color:var(--muted);font-size:.875rem;margin-top:12px}
+.att-columns{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:20px}
+.att-month{gap:5px;flex-wrap:nowrap;max-width:100%}
+.att-month .button{width:40px;font-size:1.4rem;padding:4px}
+.att-month input[type=month]{width:182px;min-width:0;padding:7px}
+.att-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:7px;text-align:center}
+.att-grid small{padding:5px 0;font-weight:600}
+.att-date{display:flex;align-items:center;justify-content:space-evenly;background:#fafafd;border:1px solid var(--line);border-radius:11px;min-height:52px}
+.att-date span{font-size:.75rem}
+.att-date span:empty{display:none}
+.att-date:hover:enabled,.att-date.is-today{border-color:var(--purple);box-shadow:inset 0 0 0 1px var(--purple)}
+.att-date:disabled,.att-record:disabled{opacity:1}
+.att-legend{gap:5px;margin-top:14px}
+.status.scheduled,.att-date.scheduled{color:var(--dark);background:var(--soft)}
+.att-date.present,.att-person[data-status=Present] select{color:var(--green);background-color:var(--mint)}
+.att-date.absent,.att-person[data-status=Absent] select{color:var(--red);background-color:var(--blush)}
+.status.leave,.att-date.leave,.att-person[data-status=Leave] select{color:#81530c;background-color:#fff1c9}
+.status.makeup,.att-date.makeup,.att-person[data-status=Makeup] select{color:#185ca2;background-color:#e0efff}
+.att-metrics .present{color:var(--green)}
+.att-metrics .absent{color:var(--red)}
+.att-metrics .leave{color:#81530c}
+.att-metrics .makeup{color:#185ca2}
+.att-history{max-height:370px;overflow:auto;margin-bottom:14px}
+.att-record,.att-summary,.att-person{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;font-size:.94rem}
+.att-record>small,.att-person details{grid-column:1/-1;margin:0}
+.att-person{border:1px solid var(--line);border-radius:12px;padding:13px;overflow-wrap:anywhere}
+.att-person select{width:128px}
+.att-person summary{color:var(--dark);font-size:.85rem}
+.att-person textarea{margin-top:7px}
+.att-context{background:var(--soft);color:var(--dark);padding:12px;border-radius:10px;margin:12px 0;font-size:.92rem;overflow-wrap:anywhere}
+#visitForm{margin-top:16px}
+#visitForm .att-context{margin:0}
+#reportProgramme{max-width:420px}
+.att-trend{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;text-align:center}
+.att-trend button{border-radius:12px;padding:10px 2px}
+.att-trend span{display:flex;align-items:end;justify-content:center;width:65%;max-width:78px;height:116px;margin:8px auto;background:#f1eff9;border-radius:8px;overflow:hidden}
+.att-trend i{width:100%;background:#825dd6;border-radius:8px 8px 0 0}
+.att-trend button:last-child i{background:var(--purple)}
+.att-summary{padding:14px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.att-summary>:nth-child(even){text-align:right}
+.refund-hint{margin:-6px 0 14px}
+.entry-type.refund{color:#8c4b0b;background:#fff0cf}
+.amount.refund{color:#9c4907}
+#refundForm p{font-size:.9rem}
+@media(max-width:960px){
+  .att-columns{grid-template-columns:minmax(0,1fr);gap:0}
+}
+@media(max-width:740px){
+  #attendanceTabs{width:100%}
+  .att-metrics{grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+  .att-metrics>div:first-child{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;padding:9px 13px}
+  .att-metrics>div{padding:10px 2px;text-align:center}
+  .att-metrics strong{font-size:1.18rem;margin:0}
+  .att-metrics small{font-size:.77rem}
+  .att-match{grid-template-columns:auto minmax(0,1fr) auto;gap:5px 10px}
+  .att-programmes{grid-row:2;grid-column:2}
+  .att-grid{gap:4px}
+  .att-date{flex-direction:column;min-height:44px;font-size:.88rem;line-height:1.1}
+  .att-date span{font-size:.69rem}
+  .att-plan{gap:12px;justify-content:space-between}
+  .att-plan .button{padding:10px;font-size:.85rem}
+  .att-summary{grid-template-columns:minmax(0,1fr) auto}
+  .att-summary small{grid-column:1/-1;text-align:left!important}
+  .att-trend{gap:2px}
+  .att-trend button{font-size:.82rem}
+  .att-trend small{font-size:.76rem;display:block}
+  .att-person{padding:10px}
+  .att-person select{width:114px}
+  #types button{font-size:.8rem;padding:6px 2px}
+  .refund-hint{font-size:.8rem;margin:4px 0 10px}
+}
+@media(max-width:365px){
+  #types{display:grid;grid-template-columns:1fr 1fr}
+  .att-metrics small{font-size:.71rem}
+  .att-plan .button{width:100%}
+}
 </style>
