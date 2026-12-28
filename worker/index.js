@@ -5,9 +5,9 @@ import { importSheet } from './migration.js';
 class InputError extends Error {}
 
 const operations = {
-  getDashboard, getClientDetails, getSessionSchedule, getFinanceReport, getFinancePage,
+  getDashboard, saveAttendance, getAttendanceReport, getClientDetails, getSessionSchedule, getFinanceReport, getFinancePage,
   saveStudent, saveProgramme, enrolStudent, assignProgramme, updateClient, markAttendance, saveDailyAttendance, undoAttendance, extendPlan,
-  updateClientStatus, addPayment, addExpense, getAllowedUsers, saveAllowedUser, importSheet
+  updateClientStatus, recordRefund, addPayment, addExpense, getAllowedUsers, saveAllowedUser, importSheet
 };
 const adminOnly = new Set(['saveProgramme', 'getAllowedUsers', 'saveAllowedUser', 'importSheet']);
 const assets = new Map([
@@ -188,13 +188,56 @@ function clientOutput(row) {
   return { ...row, sessionDates: JSON.parse(row.sessionDates) };
 }
 
+// Keep the two original balance states so existing triggers account for each
+// session exactly once. Leave is excused and a makeup is an attended visit.
+const attendanceStates = ['Present','Absent','Leave','Makeup'];
+const attendanceLabel = "CASE WHEN a.sessionKind='Regular' THEN a.status ELSE a.sessionKind END";
+const datesInRange = `SELECT clientId,sessionDate FROM session_dates WHERE sessionDate BETWEEN ? AND ?
+  UNION SELECT clientId,attendanceDate FROM attendance WHERE attendanceDate BETWEEN ? AND ?`;
+
 function scheduleQuery(db, dates) {
   return db.prepare(`SELECT s.sessionDate, c.clientId, c.childName, c.parentName, c.contactNumber, c.gender, c.programmeId, c.programmeDescription, ${programmeLabel('c')} AS programmeName,
-    COALESCE(a.status, 'Pending') AS attendanceStatus
-    FROM session_dates s JOIN clients c ON c.clientId = s.clientId
+    COALESCE(${attendanceLabel}, 'Pending') AS attendanceStatus, a.recordedAt,
+    a.notes AS attendanceNote, EXISTS(SELECT 1 FROM session_dates d WHERE d.clientId=c.clientId AND d.sessionDate=s.sessionDate) AS scheduled
+    FROM (${datesInRange}) s JOIN clients c ON c.clientId = s.clientId
     LEFT JOIN attendance a ON a.clientId = s.clientId AND a.attendanceDate = s.sessionDate
-    WHERE s.sessionDate BETWEEN ? AND ? AND c.status <> 'Inactive' AND (c.sessionsRemaining>0 OR a.status='Present')
-    ORDER BY s.sessionDate, c.childName COLLATE NOCASE, c.clientId`).bind(dates[0], dates.at(-1));
+    WHERE c.status <> 'Inactive' AND (c.sessionsRemaining>0 OR a.attendanceId IS NOT NULL)
+    ORDER BY s.sessionDate, c.childName COLLATE NOCASE, c.clientId`).bind(dates[0], dates.at(-1),dates[0],dates.at(-1));
+}
+
+async function getAttendanceReport(db, month) {
+  date(month+'-01');
+  const {results}=await db.prepare(`SELECT substr(a.attendanceDate,1,7) AS month,
+      c.programmeId, c.programmeDescription, COALESCE(${programmeLabel('c')},'Unassigned') AS programmeName,
+      sum(a.status='Present' AND a.sessionKind='Regular') AS present,
+      sum(a.status='Absent' AND a.sessionKind='Regular') AS absent,
+      sum(a.sessionKind='Makeup') AS makeup, sum(a.sessionKind='Leave') AS leave
+    FROM attendance a JOIN clients c USING(clientId)
+    WHERE a.attendanceDate>=date(?,'-5 months') AND a.attendanceDate<date(?,'+1 month')
+    GROUP BY month,c.programmeId,c.programmeDescription ORDER BY month,programmeName COLLATE NOCASE`).bind(month+'-01',month+'-01').all();
+  return ok('',{rows:results});
+}
+
+async function saveAttendance(db, payload={}) {
+  const id=required(payload.clientId,'Plan'), day=date(payload.attendanceDate);
+  const status=payload.status;
+  if (!attendanceStates.includes(status)) throw new InputError('Choose an attendance status.');
+  const balanceState=['Present','Makeup'].includes(status)?'Present':'Absent';
+  const kind=['Leave','Makeup'].includes(status)?status:'Regular';
+  const previous=payload.recordedAt ?? null;
+  if (previous!==null && typeof previous!=='string') throw new InputError('Refresh attendance.');
+  const now=new Date(Math.max(Date.now(),(Date.parse(previous)||0)+1)).toISOString();
+  const saved=await db.prepare(`INSERT INTO attendance
+    (attendanceId,clientId,parentName,childName,attendanceDate,notes,recordedAt,status,sessionKind)
+    SELECT ?, c.clientId, c.parentName, c.childName, ?, ?, ?, ?, ?
+    FROM clients c LEFT JOIN attendance a ON a.clientId=c.clientId AND a.attendanceDate=?
+    WHERE c.clientId=? AND c.status<>'Inactive' AND a.recordedAt IS ?
+      AND (c.sessionsRemaining>0 OR a.status='Present' OR (?='Absent' AND a.attendanceId IS NOT NULL))
+    ON CONFLICT(clientId,attendanceDate) DO UPDATE SET status=excluded.status, sessionKind=excluded.sessionKind,
+      notes=excluded.notes, recordedAt=excluded.recordedAt RETURNING attendanceId`)
+    .bind('AT-'+crypto.randomUUID(),day,text(payload.notes,1000),now,balanceState,kind,day,id,previous,balanceState).first();
+  if (!saved) throw new InputError('The record changed or this plan has no sessions available. Refresh the plan and try again.');
+  return ok('Attendance saved',saved);
 }
 
 function shapeSchedule(dates, rows) {
@@ -213,12 +256,12 @@ async function getDashboard(db, start) {
     db.prepare(`SELECT clientId,studentId,programmeId,programmeDescription,status,planDays,sessionsRemaining,sessionsAttended,startDate,
       (SELECT min(sessionDate) FROM session_dates s WHERE s.clientId=clients.clientId AND sessionDate>=?
         AND NOT EXISTS (SELECT 1 FROM attendance a WHERE a.clientId=s.clientId AND a.attendanceDate=s.sessionDate)) AS nextDate,
-      COALESCE((SELECT sum(amount)/100.0 FROM payments t WHERE t.clientId=clients.clientId), paidAmount/100.0) AS totalPaid
+      COALESCE((SELECT sum(amount-coalesce((SELECT sum(r.amount) FROM refunds r WHERE r.paymentId=t.paymentId),0))/100.0 FROM payments t WHERE t.clientId=clients.clientId), paidAmount/100.0) AS totalPaid
       FROM clients ORDER BY createdAt DESC,clientId DESC`).bind(dateKey),
     scheduleQuery(db, dates),
-    db.prepare(`SELECT COUNT(*) AS count FROM session_dates s JOIN clients c ON c.clientId = s.clientId
+    db.prepare(`SELECT COUNT(*) AS count FROM (${datesInRange}) s JOIN clients c USING(clientId)
       LEFT JOIN attendance a ON a.clientId=c.clientId AND a.attendanceDate=s.sessionDate
-      WHERE s.sessionDate = ? AND c.status <> 'Inactive' AND (c.sessionsRemaining>0 OR a.status='Present')`).bind(dateKey)
+      WHERE c.status <> 'Inactive' AND (c.sessionsRemaining>0 OR a.attendanceId IS NOT NULL)`).bind(dateKey,dateKey,dateKey,dateKey)
   ]);
   const summary = { totalClients: students.results.length, activeClients: 0, sessionsToday: todayCount.results[0].count, lowSessions: 0 };
   for (const client of clients.results) {
@@ -243,7 +286,7 @@ async function getClientDetails(db, clientId) {
     db.prepare('SELECT * FROM attendance WHERE clientId = ? ORDER BY attendanceDate DESC, recordedAt DESC').bind(id)
   ]);
   if (!client.results.length) throw new InputError('Client record not found.');
-  return ok('', { client: clientOutput(client.results[0]), attendance: attendance.results });
+  return ok('', { client: clientOutput(client.results[0]), attendance: attendance.results.map(a=>({...a,status:a.sessionKind==='Regular'?a.status:a.sessionKind})) });
 }
 
 async function saveStudent(db, payload = {}) {
@@ -347,10 +390,10 @@ async function markAttendance(db, payload = {}) {
   const day = date(payload.attendanceDate);
   const [existing, record, updated] = await db.batch([
     db.prepare('SELECT status, sessionsRemaining FROM clients WHERE clientId = ?').bind(id),
-    db.prepare(`INSERT INTO attendance SELECT ?, clientId, parentName, childName, ?, ?, ?, 'Present'
+    db.prepare(`INSERT INTO attendance(attendanceId,clientId,parentName,childName,attendanceDate,notes,recordedAt,status) SELECT ?, clientId, parentName, childName, ?, ?, ?, 'Present'
       FROM clients WHERE clientId = ? AND status = 'Active' AND sessionsRemaining > 0
       ON CONFLICT (clientId, attendanceDate) DO UPDATE SET notes = excluded.notes,
-        recordedAt = excluded.recordedAt, status = excluded.status WHERE attendance.status <> 'Present'
+        recordedAt = excluded.recordedAt, status = excluded.status WHERE attendance.status <> 'Present' AND attendance.sessionKind='Regular'
       RETURNING attendanceId`).bind('AT-' + crypto.randomUUID(), day, text(payload.notes, 1000), new Date().toISOString(), id),
     db.prepare('SELECT status, sessionsRemaining FROM clients WHERE clientId = ?').bind(id)
   ]);
@@ -368,38 +411,54 @@ async function markAttendance(db, payload = {}) {
 }
 
 async function saveDailyAttendance(db, payload = {}) {
-  const day = date(payload.attendanceDate);
-  const ids = payload.rosterIds;
-  const present = payload.presentClientIds;
-  if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length ||
-      !Array.isArray(present) || new Set(present).size !== present.length ||
-      present.some(id=>!ids.includes(id))) throw new InputError('Check the attendance selection.');
-  const programme = payload.programmeId === null ? null : required(payload.programmeId, 'Programme');
-  const saved = await db.prepare(`WITH roster AS (
-      SELECT c.clientId,c.parentName,c.childName FROM session_dates s JOIN clients c USING (clientId)
-      WHERE sessionDate=? AND c.status<>'Inactive' AND c.programmeId IS ? AND c.programmeDescription=?
-        AND (c.sessionsRemaining>0 OR EXISTS (SELECT 1 FROM attendance a
-          WHERE a.clientId=c.clientId AND a.attendanceDate=s.sessionDate AND a.status='Present'))
-    ), present AS (SELECT value AS clientId FROM json_each(?))
-    INSERT INTO attendance
-      SELECT 'AT-' || lower(hex(randomblob(16))), roster.clientId,parentName,childName,?,'Daily roster',?,
-        CASE WHEN present.clientId IS NULL THEN 'Absent' ELSE 'Present' END
-      FROM roster LEFT JOIN present USING (clientId)
-      WHERE (SELECT count(*) FROM roster)=?
+  const day=date(payload.attendanceDate);
+  const ids=payload.rosterIds;
+  const programme=payload.programmeId===null?null:required(payload.programmeId,'Programme');
+  if (!Array.isArray(ids) || !ids.length || new Set(ids).size!==ids.length) throw new InputError('Check the roster.');
+  const legacy=payload.entries===undefined;
+  const present=payload.presentClientIds;
+  if (legacy && (!Array.isArray(present) || new Set(present).size!==present.length ||
+      present.some(id=>!ids.includes(id)))) throw new InputError('Check the attendance selection.');
+  const entries=legacy?ids.map(clientId=>({clientId,status:present.includes(clientId)?'Present':'Absent'})):payload.entries;
+  if (!Array.isArray(entries) || !entries.length || entries.length>ids.length ||
+      entries.some(e=>!e || !ids.includes(e.clientId) || !attendanceStates.includes(e.status) ||
+        (!legacy && e.recordedAt!==null && typeof e.recordedAt!=='string')) ||
+      new Set(entries.map(e=>e.clientId)).size!==entries.length) throw new InputError('Choose a status for at least one student.');
+  const changes=entries.map(e=>[e.clientId,e.status,e.recordedAt??null,text(e.notes,1000)]);
+  // One statement validates the whole roster and every edited version before writing.
+  const saved=await db.prepare(`WITH roster AS MATERIALIZED (
+      SELECT c.clientId,c.parentName,c.childName,c.sessionsRemaining,a.recordedAt,a.status,a.sessionKind
+      FROM (${datesInRange}) s JOIN clients c USING(clientId)
+      LEFT JOIN attendance a ON a.clientId=c.clientId AND a.attendanceDate=s.sessionDate
+      WHERE c.status<>'Inactive' AND c.programmeId IS ? AND c.programmeDescription=?
+        AND (c.sessionsRemaining>0 OR a.attendanceId IS NOT NULL)
+    ), changes AS MATERIALIZED (
+      SELECT r.*,json_extract(j.value,'$[1]') AS chosen,json_extract(j.value,'$[3]') AS note
+      FROM json_each(?) j JOIN roster r ON r.clientId=json_extract(j.value,'$[0]')
+      WHERE (CASE WHEN ? THEN coalesce(r.sessionKind,'Regular')='Regular'
+              ELSE r.recordedAt IS json_extract(j.value,'$[2]') END)
+      AND (r.sessionsRemaining>0 OR r.status='Present' OR json_extract(j.value,'$[1]') IN ('Leave','Absent'))
+    )
+    INSERT INTO attendance(attendanceId,clientId,parentName,childName,attendanceDate,notes,recordedAt,status,sessionKind)
+      SELECT 'AT-' || lower(hex(randomblob(16))),clientId,parentName,childName,?,note,?,
+        CASE WHEN chosen IN ('Present','Makeup') THEN 'Present' ELSE 'Absent' END,
+        CASE WHEN chosen IN ('Leave','Makeup') THEN chosen ELSE 'Regular' END
+      FROM changes WHERE (SELECT count(*) FROM roster)=? AND (SELECT count(*) FROM changes)=?
         AND NOT EXISTS (SELECT value FROM json_each(?) EXCEPT SELECT clientId FROM roster)
       ON CONFLICT (clientId, attendanceDate) DO UPDATE SET
-        notes=CASE WHEN attendance.status<>excluded.status THEN excluded.notes ELSE attendance.notes END,
-        recordedAt=CASE WHEN attendance.status<>excluded.status THEN excluded.recordedAt ELSE attendance.recordedAt END,
-        status=excluded.status RETURNING clientId`)
-    .bind(day,programme,description(programme,payload.programmeDescription),JSON.stringify(present),day,new Date().toISOString(),ids.length,JSON.stringify(ids)).all();
-  if (!saved.results.length) throw new InputError('The roster has changed. Refresh the schedule before saving.');
-  return ok('Attendance saved for ' + day, { presentCount: present.length, absentCount: ids.length - present.length });
+        notes=CASE WHEN ? THEN attendance.notes ELSE excluded.notes END,
+        recordedAt=excluded.recordedAt, status=excluded.status, sessionKind=excluded.sessionKind RETURNING clientId`)
+    .bind(day,day,day,day,programme,description(programme,payload.programmeDescription),JSON.stringify(changes),Number(legacy),
+      day,new Date().toISOString(),ids.length,entries.length,JSON.stringify(ids),Number(legacy)).all();
+  if (!saved.results.length) throw new InputError('The roster or session balance changed. Refresh attendance before saving.');
+  const count=status=>entries.filter(e=>e.status===status).length;
+  return ok('Attendance saved for '+day,{presentCount:count('Present'),absentCount:count('Absent'),savedCount:entries.length});
 }
 
-async function undoAttendance(db, attendanceId) {
-  const result = await db.prepare('DELETE FROM attendance WHERE attendanceId = ? RETURNING attendanceId')
-    .bind(required(attendanceId, 'Attendance ID')).first();
-  if (!result) throw new InputError('Attendance entry not found.');
+async function undoAttendance(db, attendanceId,recordedAt=null) {
+  const result = await db.prepare('DELETE FROM attendance WHERE attendanceId = ? AND (? IS NULL OR recordedAt=?) RETURNING attendanceId')
+    .bind(required(attendanceId, 'Attendance ID'),recordedAt,recordedAt).first();
+  if (!result) throw new InputError('Attendance entry changed or removed. Refresh and try again.');
   return ok('Attendance entry removed and session totals updated');
 }
 
@@ -438,26 +497,58 @@ async function updateClientStatus(db, clientId, status) {
   return ok('Client status updated', result.results[0]);
 }
 
+// Recording a refund never initiates a bank transfer. Verify the displayed
+// refundable amount inside the write to reject retries and concurrent edits.
+async function recordRefund(db,payload={}) {
+  const day=date(payload.refundDate);
+  if (day>today()) throw new InputError('Record a refund on or before today.');
+  const amount=cents(payload.amount), expected=cents(payload.refundable);
+  const close=payload.closePlan;
+  if (typeof close!=='boolean' || amount>expected) throw new InputError('Check the amount and enrolment decision.');
+  const payment=required(payload.paymentId,'Payment'), reason=required(payload.notes,'Refund reason',1000);
+  const id='RF-'+crypto.randomUUID(), now=new Date().toISOString();
+  const [saved]=await db.batch([
+    db.prepare(`INSERT INTO refunds(refundId,paymentId,refundDate,amount,notes,closePlan,createdAt)
+      SELECT ?,p.paymentId,?,?,?,?,? FROM payments p JOIN clients c USING(clientId)
+      WHERE p.paymentId=? AND p.paymentDate<=? AND (?=0 OR c.status='Active')
+      AND p.amount-COALESCE((SELECT sum(r.amount) FROM refunds r WHERE r.paymentId=p.paymentId),0)=?
+      RETURNING refundId`).bind(id,day,amount,reason,Number(close),now,payment,day,Number(close),expected),
+    db.prepare(`UPDATE clients SET status='Inactive',updatedAt=? WHERE clientId IN
+      (SELECT p.clientId FROM refunds r JOIN payments p USING(paymentId) WHERE r.refundId=? AND r.closePlan=1)`).bind(now,id)
+  ]);
+  if (!saved.results.length) throw new InputError('Check the refund date or refresh Finances. The payment or enrolment may have changed.');
+  return ok('Refund recorded',{refundId:id});
+}
+
+
 async function finance(db, start, end, includeClients) {
   start = date(start);
   end = date(end);
   if (start > end) throw new InputError('Start date cannot be after end date.');
   const statements = [
-    db.prepare(`SELECT payments.*, ${programmeLabel('c')} AS programmeName
+    db.prepare(`SELECT payments.*,c.status AS planStatus,c.sessionsRemaining,
+      (payments.amount-coalesce((SELECT sum(r.amount) FROM refunds r WHERE r.paymentId=payments.paymentId),0))/100.0 AS refundable,
+      ${programmeLabel('c')} AS programmeName
       FROM payments LEFT JOIN clients c USING (clientId)
       WHERE paymentDate BETWEEN ? AND ? ORDER BY paymentDate DESC, payments.createdAt DESC`).bind(start, end),
-    db.prepare('SELECT * FROM expenses WHERE expenseDate BETWEEN ? AND ? ORDER BY expenseDate DESC, createdAt DESC').bind(start, end)
+    db.prepare('SELECT * FROM expenses WHERE expenseDate BETWEEN ? AND ? ORDER BY expenseDate DESC, createdAt DESC').bind(start, end),
+    db.prepare(`SELECT r.*,p.parentName,p.childName,p.clientId,p.paymentDate,${programmeLabel('c')} AS programmeName
+      FROM refunds r JOIN payments p USING(paymentId) JOIN clients c USING(clientId)
+      WHERE r.refundDate BETWEEN ? AND ? ORDER BY r.refundDate DESC, r.createdAt DESC`).bind(start,end)
   ];
   if (includeClients) statements.push(db.prepare(`SELECT clientId, parentName, childName, ${programmeLabel('c')} AS programmeName,
     startDate FROM clients c ORDER BY childName COLLATE NOCASE, startDate DESC`));
-  const [payments, expenses, clients] = await db.batch(statements);
-  const income = payments.results.reduce((total, item) => total + item.amount, 0);
+  const [payments, expenses, refunds, clients] = await db.batch(statements);
+  const gross = payments.results.reduce((total, item) => total + item.amount, 0);
+  const returned=refunds.results.reduce((total,item)=>total+item.amount,0);
+  const income=gross-returned;
   const outgoing = expenses.results.reduce((total, item) => total + item.amount, 0);
   const toCurrency = ({ amount, ...item }) => ({ ...item, amount: amount / 100 });
   return ok('', {
     payments: payments.results.map(toCurrency),
+    refunds: refunds.results.map(toCurrency),
     expenses: expenses.results.map(toCurrency),
-    summary: { income: income / 100, outgoing: outgoing / 100, profit: (income - outgoing) / 100 },
+    summary: { gross:gross/100, returned:returned/100, income: income / 100, outgoing: outgoing / 100, profit: (income - outgoing) / 100 },
     ...(clients ? { clients: clients.results } : {})
   });
 }
